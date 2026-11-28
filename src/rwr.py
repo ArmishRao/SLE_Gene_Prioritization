@@ -1,4 +1,4 @@
-"""Random Walk with Restart on the STRING (>=700) network.  Member 2.
+"""Random Walk with Restart on the STRING (>=700) network.
 
 Usage (repo root):
   python src/rwr.py            # restart-probability experiment + final rankings
