@@ -1,4 +1,4 @@
-"""Random Walk with Restart on the STRING (>=700) network.
+"""Random Walk with Restart on the STRING (>=700) network.  Member 2.
 
 Usage (repo root):
   python src/rwr.py            # restart-probability experiment + final rankings
@@ -58,6 +58,11 @@ def main(a):
         for r in a.restarts:
             sc = rwr(W, np.where(s_mask)[0], r)
             rows.append({"split": i, "method": "RWR", "restart": r, **evaluate(sc, cand, t_mask)})
+            if r == a.curve_restart:     # save full scores for the Recall@K / ROC curves
+                os.makedirs(f"{a.results}/per_split", exist_ok=True)
+                pd.DataFrame({"protein_id": ids, "score": sc, "degree": deg,
+                              "is_seed": s_mask, "is_test": t_mask}
+                             ).to_csv(f"{a.results}/per_split/rwr_split{i}.csv", index=False)
             sc2 = sc / np.sqrt(np.maximum(deg_w, 1e-12))   # degree-corrected variant (reduces hub bias)
             rows.append({"split": i, "method": "RWR_degnorm", "restart": r, **evaluate(sc2, cand, t_mask)})
         rows.append({"split": i, "method": "degree", "restart": np.nan, **evaluate(deg, cand, t_mask)})
@@ -102,4 +107,5 @@ if __name__ == "__main__":
     p.add_argument("--n_splits", type=int, default=10)
     p.add_argument("--restarts", type=float, nargs="+", default=[0.1, 0.3, 0.5, 0.7, 0.9])
     p.add_argument("--final_restart", type=float, default=None)
+    p.add_argument("--curve_restart", type=float, default=0.9)
     main(p.parse_args())

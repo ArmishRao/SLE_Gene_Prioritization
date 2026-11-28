@@ -1,0 +1,4 @@
+K,extra_nodes_disconnected,components_after,random_mean_extra,random_sd_extra,random_mean_components,empirical_p,largest_single_contributor,its_extra_nodes,mean_degree_candidates
+20,97,166,2.474,2.5871459178020864,84.17,0.001996007984031936,TRIM28,67,105.15
+50,111,178,7.112,4.244461803338557,88.318,0.001996007984031936,TRIM28,67,128.46
+100,138,203,11.3,4.3847462868448845,92.22,0.001996007984031936,TRIM28,67,131.34
