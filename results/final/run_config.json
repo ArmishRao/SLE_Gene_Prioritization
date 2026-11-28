@@ -1,0 +1,160 @@
+{
+ "selected": {
+  "standard": "GCN_structural+bio",
+  "hybrid": "RWR-GCN_hybrid_smoothed",
+  "hybrid_degree_comparator": "RWR-GCN_hybrid",
+  "rule": "simplest candidate within one Nadeau-Bengio-corrected SE of the best mean inner-validation AUPRC (bags 1-4)",
+  "protocol": "results/final/selection_protocol.md"
+ },
+ "roles": {
+  "gcn": "GCN_structural+bio",
+  "hybrid_gcn": "RWR-GCN_hybrid_smoothed",
+  "hybrid_gcn_comparator": "RWR-GCN_hybrid"
+ },
+ "final_models": {
+  "gcn": {
+   "config": "GCN_structural+bio",
+   "selected": {
+    "hidden": 64,
+    "layers": 3,
+    "alpha": null,
+    "smoothing": null
+   },
+   "epochs": [
+    29,
+    94,
+    10,
+    16,
+    14
+   ],
+   "degree_penalty_rule": "penalty_c2",
+   "seconds": 123
+  },
+  "hybrid_gcn": {
+   "config": "RWR-GCN_hybrid_smoothed",
+   "selected": {
+    "hidden": 32,
+    "layers": 2,
+    "alpha": null,
+    "smoothing": [
+     0.0,
+     5.0
+    ]
+   },
+   "epochs": [
+    16,
+    15,
+    14,
+    10,
+    10
+   ],
+   "degree_penalty_rule": "penalty_c5",
+   "seconds": 54
+  },
+  "hybrid_gcn_comparator": {
+   "config": "RWR-GCN_hybrid",
+   "selected": {
+    "hidden": 32,
+    "layers": 2,
+    "alpha": null,
+    "smoothing": [
+     0.0,
+     0.0
+    ]
+   },
+   "epochs": [
+    17,
+    11,
+    14,
+    12,
+    10
+   ],
+   "degree_penalty_rule": "penalty_c5",
+   "seconds": 37
+  }
+ },
+ "reproducibility": [
+  {
+   "config": "GCN_structural+bio",
+   "compared_with": "results/gcn_v2_split_scores.npz",
+   "max_abs_score_diff": 0.0
+  },
+  {
+   "config": "RWR-GCN_hybrid",
+   "compared_with": "results/gcn_split_scores.npz",
+   "max_abs_score_diff": 0.0
+  }
+ ],
+ "args": {
+  "command": "final",
+  "configs": [],
+  "model": null,
+  "out": null,
+  "processed": "data/processed",
+  "results": "results",
+  "m3": "data/processed_m3",
+  "raw": "data/raw",
+  "n_splits": 10,
+  "grid_hidden": [
+   32,
+   64
+  ],
+  "grid_layers": [
+   2,
+   3
+  ],
+  "grid_alpha": [
+   0.1,
+   0.2,
+   0.5
+  ],
+  "dropout": 0.5,
+  "lr": 0.01,
+  "weight_decay": 0.0005,
+  "epochs": 200,
+  "min_epochs": 20,
+  "patience": 30,
+  "warmup": 10,
+  "neg_ratio": 5,
+  "bagging": 5,
+  "val_frac": 0.2,
+  "val_unlabeled": 2000,
+  "seed": 42,
+  "device": "auto",
+  "threads": 0
+ },
+ "device": "cpu",
+ "network": {
+  "nodes": 17525,
+  "edges": 282864,
+  "candidates_per_split": 17287,
+  "seeds_per_split": 238,
+  "test_per_split": 60,
+  "final_seeds": 298,
+  "final_candidates": 17227
+ },
+ "random_seeds": {
+  "global_seed": 42,
+  "split_base": "42+i",
+  "bag": "base+1000*b",
+  "refit": "bag seed + 1",
+  "final_base": 1041
+ },
+ "per_split_files": {
+  "standard GCN": "results/final/per_split/gcn_split{i}.csv",
+  "hybrid RWR-GCN": "results/final/per_split/hybrid_gcn_split{i}.csv"
+ },
+ "historical_files_kept": [
+  "results/per_split/gcn_split{i}.csv (= v1 hybrid)",
+  "results/gcn_*.csv/.pt (v1)",
+  "results/gcn_v2_* (v2)"
+ ],
+ "versions": {
+  "python": "3.13.1",
+  "torch": "2.12.0+cpu",
+  "torch_geometric": "2.8.1",
+  "sklearn": "1.8.0",
+  "scipy": "1.17.1",
+  "platform": "Windows-11-10.0.26300-SP0"
+ }
+}

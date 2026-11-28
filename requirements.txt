@@ -8,3 +8,5 @@ jupyter
 torch
 torch_geometric
 scipy
+# Node2Vec random walks (src/bio_features.py); wheel index: https://data.pyg.org/whl/torch-<version>+cpu.html
+pyg-lib

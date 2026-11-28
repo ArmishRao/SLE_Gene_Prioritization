@@ -1,0 +1,56 @@
+{
+ "coverage": {
+  "n_nodes": 17525,
+  "immune_covered": 17443,
+  "tissue_covered": 17443,
+  "any_covered": 17443,
+  "any_covered_pct": 99.53,
+  "mapped_via_ensembl": 17422,
+  "mapped_via_gene_name_only": 21,
+  "n_immune_cell_types": 19,
+  "n_tissues": 51,
+  "hpa_genes": 20162
+ },
+ "tissue_pca": {
+  "n_components": 20,
+  "explained_variance_ratio": [
+   0.7931,
+   0.0505,
+   0.0199,
+   0.0159,
+   0.0124,
+   0.0111,
+   0.0097,
+   0.0093,
+   0.0071,
+   0.0052,
+   0.0048,
+   0.0042,
+   0.0037,
+   0.0036,
+   0.0033,
+   0.0031,
+   0.003,
+   0.0026,
+   0.0025,
+   0.0023
+  ],
+  "total": 0.9672576831671101,
+  "fitted_on": "all HPA genes"
+ },
+ "imputation": "column median over covered network nodes + has_expression_data flag",
+ "node2vec": {
+  "dim": 64,
+  "walk_length": 20,
+  "context_size": 10,
+  "walks_per_node": 10,
+  "p": 1.0,
+  "q": 1.0,
+  "epochs": 5,
+  "lr": 0.01,
+  "seed": 42,
+  "edge_weights": "ignored (unweighted walks)",
+  "seconds": 332
+ },
+ "seconds": 363
+}

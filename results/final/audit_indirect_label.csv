@@ -1,0 +1,4 @@
+group,n,mean_neighbour_seed_count,mean_neighbour_seed_count_excluding_self
+outer training seeds,238,3.4595896769691774,2.4595896769691774
+outer test genes,60,1.953526188130512,1.953526188130512
+random unlabeled nodes,2000,1.088521390294011,1.088521390294011

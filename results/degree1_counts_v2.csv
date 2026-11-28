@@ -1,0 +1,9 @@
+scope,ranking,degree1_top30,degree1_top100,median_degree_top100,spearman_rho_vs_degree
+final ranking (298 seeds),"RWR-GCN_hybrid (v1, before)",18.0,22.0,80.5,0.037274290353152634
+final ranking (298 seeds),"MLP_hybrid+bio (v2, no degree rule)",0.0,2.0,45.5,0.06106134304391303
+final ranking (298 seeds),"MLP_hybrid+bio (v2 final, rule penalty_c2)",0.0,0.0,51.5,0.2722812474250682
+final ranking (298 seeds),RWR,0.0,4.0,80.0,0.7117270989920235
+mean over 10 splits,RWR-GCN_hybrid,18.2,20.7,,
+mean over 10 splits,MLP_hybrid+bio,0.0,0.7,,
+mean over 10 splits,MLP_hybrid+bio+degfix,0.0,0.0,,
+mean over 10 splits,RWR,0.8,4.8,,

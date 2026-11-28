@@ -6,7 +6,27 @@ graph neural networks (GCN, Member 3). Member 1 prepared the gene sets, mappings
 
 ## GCN (Member 3)
 
-### How to run (from the repo root)
+### Final deliverables
+The final, consolidated results are in **[MEMBER3_FINAL_REPORT.md](MEMBER3_FINAL_REPORT.md)**
+and `results/final/`. The two primary GCNs were chosen on inner validation with a protocol frozen
+in advance:
+
+| primary GCN | configuration | AUROC (10 splits) | AP |
+|---|---|---|---|
+| standard GCN | `GCN_structural+bio` | 0.679 ± 0.031 | 0.0114 ± 0.0020 |
+| hybrid RWR-GCN | `RWR-GCN_hybrid_smoothed` | 0.692 ± 0.046 | 0.0133 ± 0.0028 |
+
+For comparison, RWR reaches 0.650 ± 0.031 and 0.0107 ± 0.0026.
+
+- **Significance:** no primary difference is significant after Holm correction.
+- **MLP controls:** feature-matched MLPs perform at least as well as the GCNs.
+- **What shared scripts should read:** `results/final/{gcn,hybrid_gcn}_rankings.csv`,
+  `results/final/{gcn,hybrid_gcn}_scores.csv` and
+  `results/final/per_split/{gcn,hybrid_gcn}_split{i}.csv`.
+- **Historical sections:** the v1 sections below (and the v2 files `results/*v2*`) are kept as
+  development history and ablations.
+
+### v1 (historical): how to run (from the repo root)
 
 ```bash
 pip install -r requirements.txt
@@ -35,7 +55,7 @@ python src/kegg_check.py --ranking results/gcn_rankings.csv --name gcn   # KEGG 
 - **Final model:** all 298 genes in `data/processed/labelled_genes.csv`.
 - **Not used:** the old `seed_genes.csv` / `test_genes.csv`.
 
-### Model variants
+### v1 model variants (historical)
 | method | graph conv. | features | note |
 |---|---|---|---|
 | `GCN_structural` | yes | degree, weighted degree, log-degree, clustering, PageRank, k-core, approx. betweenness | pure GCN, no seed-derived features |
@@ -103,7 +123,7 @@ results are identical to stock GCNConv, and it is about 6× faster on CPU.
 `notebooks/gcn_analysis.ipynb` presents all of the above, with an interpretation. It does no
 training.
 
-### Results (10 splits, mean ± sd; 60 held-out genes per split)
+### v1 (historical) results (10 splits, mean ± sd; 60 held-out genes per split)
 | method | AUROC | AUPRC | median rank | hits@100 | hits@500 |
 |---|---|---|---|---|---|
 | RWR-GCN_hybrid | 0.692 ± 0.046 | 0.0146 ± 0.0047 | 4269 | 2.6 | 11.6 |
