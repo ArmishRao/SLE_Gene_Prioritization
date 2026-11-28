@@ -5,3 +5,6 @@ scikit-learn
 matplotlib
 seaborn
 jupyter
+torch
+torch_geometric
+scipy
