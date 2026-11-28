@@ -1,15 +1,16 @@
-"""Compare the GCN variants (Member 3) with RWR (Member 2) and the baselines.
+"""v1 (historical) comparison of the GCN variants (Member 3) with RWR (Member 2) and baselines.
+Superseded by src/final_report.py (results/final/); kept so the v1 numbers stay reproducible.
 
 Usage (repo root, after src/rwr.py and src/gcn.py):
   python src/compare_methods.py
 
-Reads  results/rwr_restart_experiment.csv, results/gcn_experiment.csv,
-       results/gcn_split_scores.npz, results/{rwr,gcn}_scores.csv, results/{rwr,gcn}_rankings.csv
-Writes results/performance_comparison.csv   mean ± std (10 splits) of every metric + top-K hit counts
-       results/statistical_tests.csv        paired Wilcoxon + corrected resampled t-test
-       results/hub_bias.csv                 degree bias (per split, all variants + final rankings)
-       results/topk_overlap.csv             GCN vs RWR top-K overlap of the final rankings
-       results/figures/{roc_pr_curves,metric_boxplots,recall_at_k,score_vs_degree}.png
+Reads  results/{rwr_restart_experiment,rwr_scores,rwr_rankings}.csv              (Member 2)
+       results/archive/v1_gcn/{gcn_experiment.csv,gcn_split_scores.npz,gcn_scores.csv,gcn_rankings.csv}
+Writes results/archive/v1_gcn/performance_comparison.csv  mean ± std of every metric + hit counts
+       results/archive/v1_gcn/statistical_tests.csv       paired Wilcoxon + corrected t-test
+       results/archive/v1_gcn/hub_bias.csv                degree bias
+       results/archive/v1_gcn/topk_overlap.csv            GCN vs RWR top-K overlap
+       results/archive/v1_gcn/figures/{roc_pr_curves,metric_boxplots,recall_at_k,score_vs_degree}.png
 Does not modify any RWR file.
 """
 import argparse, os, sys
@@ -51,7 +52,7 @@ def corrected_ttest(d, n_train, n_test):
     return t, 2 * t_dist.sf(abs(t), J - 1)
 
 
-def load_results(R):
+def load_results(R, V):
     rwr_res = pd.read_csv(f"{R}/rwr_restart_experiment.csv")
     # RWR restart as chosen by Member 2 (best mean AUROC over the 10 outer splits). Note: this
     # selection used outer-test results, so the RWR baselines are, if anything, optimistic.
@@ -59,7 +60,7 @@ def load_results(R):
             for m in ("RWR", "RWR_degnorm")}
     parts = [rwr_res[(rwr_res.method == m) & (rwr_res.restart == r)] for m, r in best.items()]
     parts.append(rwr_res[rwr_res.method.isin(["degree", "random"])])
-    gcn = pd.read_csv(f"{R}/gcn_experiment.csv")
+    gcn = pd.read_csv(f"{V}/gcn_experiment.csv")
     assert list(gcn.columns) == list(rwr_res.columns), "gcn_experiment.csv column mismatch"
     parts.append(gcn[~gcn.method.isin(["degree", "random"])])
     for m in ("degree", "random"):          # same splits + same evaluation -> identical numbers
@@ -75,9 +76,9 @@ def load_results(R):
 
 
 def main(a):
-    R, P = a.results, a.processed
-    F = f"{R}/figures"; os.makedirs(F, exist_ok=True)
-    res, best, rwr_range = load_results(R)
+    R, P, V = a.results, a.processed, a.v1
+    F = f"{V}/figures"; os.makedirs(F, exist_ok=True)
+    res, best, rwr_range = load_results(R, V)
     order = [m for m in ORDER if m in set(res.method)]
     print(f"RWR restart (Member 2's choice, best mean AUROC): RWR {best['RWR']}, "
           f"RWR_degnorm {best['RWR_degnorm']}")
@@ -98,7 +99,7 @@ def main(a):
                    f"{mu:.4f} ± {sd:.4f}" for mu, sd in zip(mean[c], std[c])]
     for c in cols:
         perf[f"{c}_mean"], perf[f"{c}_std"] = mean[c], std[c]
-    perf.to_csv(f"{R}/performance_comparison.csv")
+    perf.to_csv(f"{V}/performance_comparison.csv")
     print("\nmean ± std over 10 splits (n_test = 60 per split; hits = test genes in top K)")
     print(perf[["auroc", "auprc", "median_rank", "precision@100", "recall@100", "hits@50",
                 "hits@100", "hits@200", "hits@500"]].to_string())
@@ -122,7 +123,7 @@ def main(a):
                           "wins": int((d > 0).sum()), "n_splits": len(d),
                           "wilcoxon_W": w.statistic, "wilcoxon_p": w.pvalue,
                           "corrected_t": tc, "corrected_t_p": pc})
-    tests = pd.DataFrame(tests); tests.to_csv(f"{R}/statistical_tests.csv", index=False)
+    tests = pd.DataFrame(tests); tests.to_csv(f"{V}/statistical_tests.csv", index=False)
     print("\npaired tests over the 10 splits (splits overlap -> Wilcoxon p is optimistic; "
           "corrected resampled t-test accounts for the overlap)")
     print(tests.round(4).to_string(index=False))
@@ -132,7 +133,7 @@ def main(a):
     W = transition(A); n = len(ids)
     deg = np.asarray((A > 0).sum(axis=0)).ravel().astype(float)
     deg_w = np.asarray(A.sum(axis=0)).ravel()
-    S = np.load(f"{R}/gcn_split_scores.npz", allow_pickle=True)
+    S = np.load(f"{V}/gcn_split_scores.npz", allow_pickle=True)
     assert (S["protein_id"] == ids).all(), "node order differs from rwr.load_network"
     gvars = [m for m in order if f"{m}__split_0" in S.files]
     n_splits = res[res.method == PRIMARY].split.nunique()
@@ -164,7 +165,7 @@ def main(a):
         hub.append({"scope": "10 splits (mean)", "method": m, "spearman_rho_vs_degree": np.mean(rho),
                     "median_degree_top100": np.mean(md), "frac_degree1_top100": np.mean(d1)})
     # final rankings (all 298 labelled genes as seeds)
-    gs = pd.read_csv(f"{R}/gcn_scores.csv"); rs = pd.read_csv(f"{R}/rwr_scores.csv")
+    gs = pd.read_csv(f"{V}/gcn_scores.csv"); rs = pd.read_csv(f"{R}/rwr_scores.csv")
     lab = pd.read_csv(f"{P}/labelled_genes.csv")
     f_seed = [idx[x] for x in lab["#string_protein_id"] if x in idx]
     final = pd.DataFrame({"protein_id": ids, "degree": deg})
@@ -183,12 +184,12 @@ def main(a):
     hub = pd.DataFrame(hub)
     hub["frac_degree1_all_candidates"] = (cand.degree == 1).mean()
     hub["median_degree_all_candidates"] = cand.degree.median()
-    hub.to_csv(f"{R}/hub_bias.csv", index=False)
+    hub.to_csv(f"{V}/hub_bias.csv", index=False)
     print("\ndegree bias (non-seed candidates)")
     print(hub.round(3).to_string(index=False))
 
     # ---------------------------------------------------------------- top-K overlap
-    gr = pd.read_csv(f"{R}/gcn_rankings.csv").sort_values("rank")
+    gr = pd.read_csv(f"{V}/gcn_rankings.csv").sort_values("rank")
     rr = pd.read_csv(f"{R}/rwr_rankings.csv").sort_values("rank")
     ov = []
     for k in (50, 100, 200):
@@ -197,7 +198,7 @@ def main(a):
         genes = gr[gr.protein_id.isin(sh)].gene.fillna(gr.protein_id).tolist()
         ov.append({"K": k, "shared": len(sh), "jaccard": len(sh) / len(a_ | b_),
                    "shared_genes": ";".join(genes)})
-    ov = pd.DataFrame(ov); ov.to_csv(f"{R}/topk_overlap.csv", index=False)
+    ov = pd.DataFrame(ov); ov.to_csv(f"{V}/topk_overlap.csv", index=False)
     print("\ntop-K overlap, final GCN (hybrid) vs final RWR rankings")
     print(ov.round(3).to_string(index=False))
 
@@ -271,5 +272,6 @@ def main(a):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--processed", default="data/processed")
-    p.add_argument("--results", default="results")
+    p.add_argument("--results", default="results", help="RWR (Member 2) results")
+    p.add_argument("--v1", default="results/archive/v1_gcn", help="v1 GCN outputs (historical archive)")
     main(p.parse_args())

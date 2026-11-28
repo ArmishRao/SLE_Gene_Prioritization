@@ -3,7 +3,8 @@
 Usage (repo root):  python src/final_report.py
 Writes results/final/{performance_comparison,ablation_results,statistical_tests,degree_bias}.csv
        results/final/figures/*.png
-Reads historical v1/v2/RWR result files read-only; KEGG files are not read.
+Reads RWR results (results/), v1 (results/archive/v1_gcn/) and v2 (results/archive/v2_exploratory/) read-only;
+KEGG files are not read.
 """
 import argparse, json, os, sys
 import numpy as np, pandas as pd
@@ -77,7 +78,7 @@ def main(a):
     best = {m: rr[rr.method == m].groupby("restart").auroc.mean().idxmax()
             for m in ("RWR", "RWR_degnorm")}
     pm = pd.read_csv(f"{FINAL}/rwr_protocol_matched.csv")
-    v1 = pd.read_csv(f"{R}/gcn_experiment.csv"); v2 = pd.read_csv(f"{R}/gcn_v2_experiment.csv")
+    v1 = pd.read_csv(f"{a.v1}/gcn_experiment.csv"); v2 = pd.read_csv(f"{a.v2}/gcn_v2_experiment.csv")
     parts = {
         "Random": rr[rr.method == "random"],
         "Degree centrality": rr[rr.method == "degree"],
@@ -110,13 +111,13 @@ def main(a):
         if src == "final":
             L = json.load(open(f"{FINAL}/runs/{safe(m)}.json"))["splits"]
             return np.mean([np.mean(x["inner_val_auprc_per_bag"][1:]) for x in L])
-        f = f"{R}/gcn_run_config.json" if src == "v1" else f"{R}/gcn_v2_run_config.json"
+        f = f"{a.v1}/gcn_run_config.json" if src == "v1" else f"{a.v2}/gcn_v2_run_config.json"
         rt = pd.DataFrame(json.load(open(f))["per_split_runtime"])
         rt = rt[rt.method == m]
         return np.mean([np.mean(x[1:]) for x in rt.inner_val_auprc_per_bag]) if len(rt) else np.nan
 
     ab = []
-    v2cfg = json.load(open(f"{R}/gcn_v2_run_config.json"))
+    v2cfg = json.load(open(f"{a.v2}/gcn_v2_run_config.json"))
     spec = [  # (name, source df, method in df, conv, features, inner source)
         ("MLP_structural", v1, "MLP_structural", "none (MLP)", "structural", "v1"),
         ("GCN_structural", v1, "GCN_structural", "GCN", "structural", "v1"),
@@ -407,5 +408,7 @@ def CONFIGS_ORDER(m):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--processed", default="data/processed")
-    p.add_argument("--results", default="results")
+    p.add_argument("--results", default="results", help="RWR (Member 2) results")
+    p.add_argument("--v1", default="results/archive/v1_gcn", help="v1 GCN outputs (historical)")
+    p.add_argument("--v2", default="results/archive/v2_exploratory", help="v2 outputs (exploratory)")
     main(p.parse_args())

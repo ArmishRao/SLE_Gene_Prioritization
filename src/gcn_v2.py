@@ -1,4 +1,6 @@
-"""GCN v2 (Member 3): biological node features, APPNP, smoothed seed fraction, degree-1 fix.
+"""GCN v2 (Member 3, EXPLORATORY): bio node features, APPNP, smoothed seed fraction, degree-1 fix.
+Outputs are archived in results/archive/v2_exploratory/. Functions are reused by gcn_final.py,
+so this file must be kept.
 
 Same network (rwr.load_network, 17,525 nodes), same 10 splits, same evaluation.evaluate and the
 same inner-validation protocol / leakage controls as src/gcn.py (functions imported from there;
@@ -6,7 +8,7 @@ gcn.py is not modified). Writes only *_v2 outputs; the v1 results are left untou
 
 Usage (repo root, after src/bio_features.py):
   python src/gcn_v2.py --quick --out <scratch dir>   # 2 splits x 2 bags, smoke test
-  python src/gcn_v2.py                               # full run: 6 variants x 10 splits + final
+  python src/gcn_v2.py                               # full run -> results/archive/v2_exploratory/
 
 Variants (all use the label-free "bio" block: 19 HPA immune-cell log1p nTPM, 20 tissue PCs,
 has_expression_data, 64-d Node2Vec; plus the 7 structural features of gcn.py):
@@ -274,7 +276,7 @@ def main(a):
                        else ("cpu" if a.device == "auto" else a.device))
     set_seed(a.seed)
     P, R, O = a.processed, a.results, a.out
-    FIG = f"{O}/figures/v2"; os.makedirs(FIG, exist_ok=True)
+    FIG = f"{O}/figures"; os.makedirs(FIG, exist_ok=True)
     variants = a.variants
 
     ids, idx, A = load_network(f"{P}/high_confidence_ppi.csv")
@@ -449,7 +451,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--processed", default="data/processed")
     p.add_argument("--results", default="results", help="read: RWR results, structural cache")
-    p.add_argument("--out", default="results", help="write: *_v2 outputs")
+    p.add_argument("--out", default="results/archive/v2_exploratory",
+                   help="write: *_v2 outputs (exploratory, archived)")
     p.add_argument("--m3", default="data/processed_m3")
     p.add_argument("--raw", default="data/raw")
     p.add_argument("--quick", action="store_true", help="2 splits x 2 bags (smoke test)")

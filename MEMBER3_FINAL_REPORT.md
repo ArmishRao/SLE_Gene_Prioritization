@@ -319,7 +319,8 @@ Each model was trained on all 298 reference genes.
 
 Both lists are dominated by well-connected immune signalling genes (degree 70–365); none is a
 degree-1 protein. KEGG and fragmentation validation are deferred to the next stage. The
-preliminary KEGG files (`results/kegg_*`) were not used for any decision.
+preliminary KEGG files (`results/kegg_rwr.csv`, `results/archive/v1_gcn/kegg_gcn.csv`,
+`results/archive/v2_exploratory/kegg_gcn_v2.csv`) were not used for any decision.
 
 ## 11. Files
 **Primary outputs (`results/final/`)**
@@ -344,17 +345,19 @@ preliminary KEGG files (`results/kegg_*`) were not used for any decision.
 - `roc_curves.png`, `pr_curves.png`, `recall_at_k.png`, `auroc_ap_mean_sd.png`,
   `training_curves.png`, `degree_diagnostics.png`, `ablation_comparison.png`.
 
-**Historical files (kept, not overwritten)**
-- `results/gcn_*` (v1; `results/per_split/gcn_split*.csv` = v1 hybrid).
-- `results/gcn_v2_*`, `results/*_v2.csv` and `results/figures/v2/` (v2).
+**Historical and exploratory files (archived unchanged)**
+- `results/archive/v1_gcn/`: v1 round. Its `per_split/gcn_split*.csv` is the v1 raw-fraction hybrid.
+- `results/archive/v2_exploratory/`: v2 round (MLP/APPNP/bio/ensemble, KEGG v2, figures).
+- `run_config.json` and `model_selection.csv` keep the paths that were in use when they were
+  written (`results/gcn_*`). Those files are now in the archive folders, byte-for-byte unchanged.
 - Shared scripts should now read `results/final/`.
 
 ## 12. Reproduce (from the repo root)
 ```bash
 pip install -r requirements.txt   # pyg-lib wheel: -f https://data.pyg.org/whl/torch-<version>+cpu.html
 python src/bio_features.py        # HPA download + Node2Vec -> data/processed_m3/ (~6 min)
-python src/gcn.py                 # v1 (historical; provides v1 logs + structural feature cache)
-python src/gcn_v2.py              # v2 (historical; provides v2 logs)
+python src/gcn.py                 # v1 (historical) -> results/archive/v1_gcn/ (+ structural feature cache)
+python src/gcn_v2.py              # v2 (exploratory) -> results/archive/v2_exploratory/
 python src/gcn_final.py run --configs RWR-GCN_hybrid_smoothed            # targeted run (~14 min)
 python src/gcn_final.py select                                           # frozen 1-SE rule
 python src/gcn_final.py rwr                                              # protocol-matched RWR

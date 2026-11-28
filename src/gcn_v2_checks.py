@@ -1,4 +1,5 @@
-"""Sanity / leakage checks for the GCN v2 outputs (Member 3). Read-only.
+"""Sanity / leakage checks for the v2 (exploratory) outputs in results/archive/v2_exploratory/
+(Member 3). Read-only.
 
 Usage (repo root, after src/gcn_v2.py and src/compare_methods_v2.py):
   python src/gcn_v2_checks.py
@@ -20,7 +21,7 @@ def ok(msg): print(f"PASS  {msg}")
 
 
 def main(a):
-    P, R, M3 = a.processed, a.results, a.m3
+    P, R, M3, V1, V2 = a.processed, a.results, a.m3, a.v1, a.v2
     ids, idx, A = load_network(f"{P}/high_confidence_ppi.csv")
     n = len(ids); deg = np.asarray((A > 0).sum(axis=0)).ravel().astype(float)
     lab = pd.read_csv(f"{P}/labelled_genes.csv"); lab_ids = set(lab["#string_protein_id"])
@@ -57,15 +58,15 @@ def main(a):
 
     # ---- 3. experiment file, per-split scores re-evaluate to the same numbers
     rwr_cols = list(pd.read_csv(f"{R}/rwr_restart_experiment.csv", nrows=0).columns)
-    ex = pd.read_csv(f"{R}/gcn_v2_experiment.csv")
+    ex = pd.read_csv(f"{V2}/gcn_v2_experiment.csv")
     assert list(ex.columns) == rwr_cols
-    cfg = json.load(open(f"{R}/gcn_v2_run_config.json"))
+    cfg = json.load(open(f"{V2}/gcn_v2_run_config.json"))
     main_v = cfg["main"]
     methods = list(cfg["variants"]) + [f"{main_v}+degfix", cfg["ensemble"], "degree", "random"]
     assert set(ex.method) == set(methods), set(ex.method) ^ set(methods)
     assert (ex.groupby("method").split.nunique() == 10).all()
     assert (ex.n_candidates == n - 238).all() and (ex.n_test == 60).all()
-    S = np.load(f"{R}/gcn_v2_split_scores.npz", allow_pickle=True)
+    S = np.load(f"{V2}/gcn_v2_split_scores.npz", allow_pickle=True)
     assert (S["protein_id"] == ids).all()
     for i in range(10):
         seeds = pd.read_csv(f"{P}/splits/split_{i}_seed.csv")["#string_protein_id"]
@@ -80,30 +81,30 @@ def main(a):
        "re-evaluate to identical AUROC/AUPRC")
 
     # ---- 4. main-variant choice uses inner validation only
-    ms = pd.read_csv(f"{R}/gcn_v2_main_selection.csv")
+    ms = pd.read_csv(f"{V2}/gcn_v2_main_selection.csv")
     assert ms.loc[ms.mean_inner_val_auprc.idxmax(), "method"] == main_v and \
         ms.set_index("method").main[main_v]
     ok(f"main variant {main_v} = argmax mean inner-validation AUPRC "
        f"({ms.mean_inner_val_auprc.max():.4f}); test metrics not consulted")
-    sel = pd.read_csv(f"{R}/gcn_v2_hyperparameter_selection.csv")
+    sel = pd.read_csv(f"{V2}/gcn_v2_hyperparameter_selection.csv")
     assert (sel.groupby(["split", "method", "stage"]).selected.sum() == 1).all()
-    rules = pd.read_csv(f"{R}/gcn_v2_degree_rule_selection.csv")
+    rules = pd.read_csv(f"{V2}/gcn_v2_degree_rule_selection.csv")
     assert (rules.groupby(["split", "method"]).selected.sum() == 1).all()
     ok("exactly one selected configuration per split/variant/stage and one degree rule per "
        "split/variant (all chosen on inner-validation columns)")
 
     # ---- 5. final scores / rankings + model reproduces raw scores
-    gs = pd.read_csv(f"{R}/gcn_v2_scores.csv")
+    gs = pd.read_csv(f"{V2}/gcn_v2_scores.csv")
     assert list(gs.columns) == ["protein_id", "gcn_score", "degree", "gene", "is_seed"]
     assert len(gs) == n and set(gs.protein_id) == set(ids) and np.isfinite(gs.gcn_score).all()
     assert set(gs[gs.is_seed].protein_id) == lab_ids and gs.gcn_score.is_monotonic_decreasing
-    rk = pd.read_csv(f"{R}/gcn_v2_rankings.csv")
+    rk = pd.read_csv(f"{V2}/gcn_v2_rankings.csv")
     assert list(rk.columns) == ["rank", "protein_id", "gene", "gcn_score", "degree", "is_seed"]
     assert len(rk) == n - 298 and not (set(rk.protein_id) & lab_ids)
     assert (rk["rank"].values == np.arange(1, len(rk) + 1)).all()
     ok(f"gcn_v2_scores.csv ({n} nodes) and gcn_v2_rankings.csv ({len(rk)} non-seeds) formats")
 
-    ck = torch.load(f"{R}/gcn_v2_model.pt", weights_only=False)
+    ck = torch.load(f"{V2}/gcn_v2_model.pt", weights_only=False)
     f_mask = np.isin(ids, list(lab_ids))
     Xs = gcn.transform_structural(gcn.structural_features(ids, A, f"{R}/gcn_structural_features.csv"))
     model, feats = gcn_v2.VARIANTS[ck["variant"]]
@@ -130,11 +131,11 @@ def main(a):
     # ---- 6. v1 outputs untouched by v2 run, outputs present
     for f in ("gcn_experiment.csv", "gcn_rankings.csv", "gcn_scores.csv", "performance_comparison.csv",
               "statistical_tests.csv", "kegg_gcn.csv"):
-        assert os.path.exists(f"{R}/{f}")
+        assert os.path.exists(f"{V1}/{f}")
     for f in ("performance_comparison_v2.csv", "statistical_tests_v2.csv", "kegg_gcn_v2.csv",
-              "degree1_counts_v2.csv", "figures/v2/metric_boxplots.png", "figures/v2/recall_at_k.png",
-              "figures/v2/score_vs_degree.png"):
-        assert os.path.exists(f"{R}/{f}"), f
+              "degree1_counts_v2.csv", "figures/metric_boxplots.png", "figures/recall_at_k.png",
+              "figures/score_vs_degree.png"):
+        assert os.path.exists(f"{V2}/{f}"), f
     ok("all *_v2 outputs exist; v1 outputs still present")
     print("\nall v2 checks passed")
 
@@ -143,5 +144,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--processed", default="data/processed")
     p.add_argument("--results", default="results")
+    p.add_argument("--v1", default="results/archive/v1_gcn")
+    p.add_argument("--v2", default="results/archive/v2_exploratory")
     p.add_argument("--m3", default="data/processed_m3")
     main(p.parse_args())

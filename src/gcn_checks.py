@@ -1,4 +1,5 @@
-"""Sanity / leakage checks for the GCN outputs (Member 3). Read-only: writes nothing to results/.
+"""Sanity / leakage checks for the v1 (historical) GCN outputs in results/archive/v1_gcn/ (Member 3).
+Read-only. Also checks the shared network, GraphML and splits.
 
 Usage (repo root, after src/gcn.py):
   python src/gcn_checks.py               # all checks (GraphML comparison takes ~1 min)
@@ -20,7 +21,7 @@ def ok(msg): print(f"PASS  {msg}")
 
 
 def main(a):
-    P, R = a.processed, a.results
+    P, R, V = a.processed, a.results, a.v1
     ids, idx, A = load_network(f"{P}/high_confidence_ppi.csv")
     n = len(ids); deg = np.asarray((A > 0).sum(axis=0)).ravel()
     lab = pd.read_csv(f"{P}/labelled_genes.csv")
@@ -57,7 +58,7 @@ def main(a):
 
     # ---- 4. gcn_experiment.csv format + equality with per-split files
     rwr_cols = list(pd.read_csv(f"{R}/rwr_restart_experiment.csv", nrows=0).columns)
-    ex = pd.read_csv(f"{R}/gcn_experiment.csv")
+    ex = pd.read_csv(f"{V}/gcn_experiment.csv")
     assert list(ex.columns) == rwr_cols
     models = [m for m in ex.method.unique() if m not in ("degree", "random")]
     assert ex[ex.method.isin(models)].restart.isna().all()
@@ -66,13 +67,13 @@ def main(a):
     ok(f"gcn_experiment.csv: RWR column order, empty restart, 10 splits for {models}")
 
     import json
-    primary = json.load(open(f"{R}/gcn_run_config.json"))["primary"]
-    files = sorted(glob.glob(f"{R}/per_split/gcn_split*.csv"))
+    primary = json.load(open(f"{V}/gcn_run_config.json"))["primary"]
+    files = sorted(glob.glob(f"{V}/per_split/gcn_split*.csv"))
     assert len(files) == 10
-    S = np.load(f"{R}/gcn_split_scores.npz", allow_pickle=True)
+    S = np.load(f"{V}/gcn_split_scores.npz", allow_pickle=True)
     assert (S["protein_id"] == ids).all()
     for i in range(10):
-        d = pd.read_csv(f"{R}/per_split/gcn_split{i}.csv")
+        d = pd.read_csv(f"{V}/per_split/gcn_split{i}.csv")
         assert list(d.columns) == ["protein_id", "score", "is_seed", "is_test"]
         assert len(d) == n and d.protein_id.is_unique and set(d.protein_id) == set(ids)
         assert np.isfinite(d.score).all()
@@ -91,12 +92,12 @@ def main(a):
        "re-evaluated metrics equal gcn_experiment.csv; all variants scored every node")
 
     # ---- 5. final scores / rankings
-    gs = pd.read_csv(f"{R}/gcn_scores.csv")
+    gs = pd.read_csv(f"{V}/gcn_scores.csv")
     assert list(gs.columns) == ["protein_id", "gcn_score", "degree", "gene", "is_seed"]
     assert len(gs) == n and gs.protein_id.is_unique and set(gs.protein_id) == set(ids)
     assert np.isfinite(gs.gcn_score).all() and gs.gcn_score.is_monotonic_decreasing
     assert set(gs[gs.is_seed].protein_id) == lab_ids
-    rk = pd.read_csv(f"{R}/gcn_rankings.csv")
+    rk = pd.read_csv(f"{V}/gcn_rankings.csv")
     assert list(rk.columns) == ["rank", "protein_id", "gene", "gcn_score", "degree", "is_seed"]
     assert len(rk) == n - 298 and not rk.is_seed.any() and not (set(rk.protein_id) & lab_ids)
     assert (rk["rank"].values == np.arange(1, len(rk) + 1)).all()
@@ -105,7 +106,7 @@ def main(a):
        "no labelled gene included")
 
     # ---- 6. saved model reproduces the final scores
-    ck = torch.load(f"{R}/gcn_model.pt", weights_only=False)
+    ck = torch.load(f"{V}/gcn_model.pt", weights_only=False)
     Ab = (A > 0).astype(float).tocsr(); W = transition(A)
     f_mask = np.isin(ids, list(lab_ids))
     Xs = gcn.transform_structural(gcn.structural_features(ids, A, f"{R}/gcn_structural_features.csv"))
@@ -138,7 +139,9 @@ def main(a):
 
     # ---- 8. compatibility with Member 2's plot_curves.py (run on a temporary copy)
     tmp = tempfile.mkdtemp()
-    shutil.copytree(f"{R}/per_split", f"{tmp}/per_split")
+    os.makedirs(f"{tmp}/per_split")
+    for f in glob.glob(f"{R}/per_split/rwr_split*.csv") + glob.glob(f"{V}/per_split/gcn_split*.csv"):
+        shutil.copy(f, f"{tmp}/per_split")
     out = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "plot_curves.py"),
                           "--results", tmp], capture_output=True, text=True)
     assert out.returncode == 0 and "gcn" in out.stdout, out.stderr[-500:]
@@ -151,5 +154,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--processed", default="data/processed")
     p.add_argument("--results", default="results")
+    p.add_argument("--v1", default="results/archive/v1_gcn", help="v1 GCN outputs (historical archive)")
     p.add_argument("--no_graphml", action="store_true")
     main(p.parse_args())

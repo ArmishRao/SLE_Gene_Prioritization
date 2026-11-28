@@ -1,4 +1,6 @@
-"""Graph Convolutional Network (GCN) prioritisation of SLE genes.  Member 3.
+"""v1 (historical) GCN prioritisation of SLE genes.  Member 3.
+Superseded by src/gcn_final.py for the final models; its functions are reused by gcn_v2.py and
+gcn_final.py, so this file must be kept.
 
 Same network (STRING >= 700, node order of rwr.load_network), same 10 seed/test splits and
 same evaluation (evaluation.evaluate) as Member 2's RWR, so all numbers are directly comparable.
@@ -7,6 +9,7 @@ Usage (repo root):
   python src/gcn.py                         # all 4 model variants x 10 splits + final model
   python src/gcn.py --variants RWR-GCN_hybrid --bagging 1   # quick run of one variant
   python src/gcn.py --device cuda           # GPU (default: cuda if available, else cpu)
+Outputs go to --out (results/archive/v1_gcn/); this v1 run is historical. Final models: src/gcn_final.py.
 
 Model variants (identical training protocol, identical inner validation splits):
   GCN_structural   GCN on label-free structural features only (a pure graph model)
@@ -14,7 +17,7 @@ Model variants (identical training protocol, identical inner validation splits):
                    This is a hybrid RWR-GCN, not a method independent of RWR.  (primary model)
   MLP_structural   same features as GCN_structural, no graph convolution
   MLP_hybrid       same features as RWR-GCN_hybrid, no graph convolution
-The primary model (used for the final ranking and results/per_split/gcn_split*.csv) is fixed
+The primary model (used for the final ranking and results/archive/v1_gcn/per_split/gcn_split*.csv) is fixed
 in advance (--primary); it is NOT chosen by looking at outer-test performance.
 
 Protocol per split (test genes are never touched until evaluation):
@@ -357,8 +360,8 @@ def main(a):
     dev = torch.device("cuda" if (a.device == "auto" and torch.cuda.is_available())
                        else ("cpu" if a.device == "auto" else a.device))
     set_seed(a.seed)
-    P, R = a.processed, a.results
-    os.makedirs(f"{R}/figures", exist_ok=True); os.makedirs(f"{R}/per_split", exist_ok=True)
+    P, R, O = a.processed, a.results, a.out
+    os.makedirs(f"{O}/figures", exist_ok=True); os.makedirs(f"{O}/per_split", exist_ok=True)
     variants = a.variants
     assert a.primary in VARIANTS
 
@@ -402,12 +405,12 @@ def main(a):
                              "inner_val_auprc_per_bag": log["inner_val_auprc"], **log["selected"]})
             if v == a.primary:
                 pd.DataFrame({"protein_id": ids, "score": sc, "is_seed": s_mask,
-                              "is_test": t_mask}).to_csv(f"{R}/per_split/gcn_split{i}.csv",
+                              "is_test": t_mask}).to_csv(f"{O}/per_split/gcn_split{i}.csv",
                                                          index=False)
                 if i == 0:
                     plot_training(log["hist"], f"{v}, split 0, bag 0 (selected: hidden "
                                   f"{log['selected']['hidden']}, {log['selected']['layers']} layers)",
-                                  f"{R}/figures/gcn_training_curve.png")
+                                  f"{O}/figures/gcn_training_curve.png")
             msg.append(f"{v}={rows[-1]['auroc']:.3f}")
         rows.append({"split": i, "method": "degree", "restart": np.nan,
                      **evaluate(deg, cand, t_mask)})
@@ -420,9 +423,9 @@ def main(a):
     ref = f"{R}/rwr_restart_experiment.csv"
     if os.path.exists(ref):
         assert list(pd.read_csv(ref, nrows=0).columns) == RWR_COLS
-    res.to_csv(f"{R}/gcn_experiment.csv", index=False)
-    pd.DataFrame(sel_rows).to_csv(f"{R}/gcn_hyperparameter_selection.csv", index=False)
-    np.savez_compressed(f"{R}/gcn_split_scores.npz", protein_id=ids, **split_scores)
+    res.to_csv(f"{O}/gcn_experiment.csv", index=False)
+    pd.DataFrame(sel_rows).to_csv(f"{O}/gcn_hyperparameter_selection.csv", index=False)
+    np.savez_compressed(f"{O}/gcn_split_scores.npz", protein_id=ids, **split_scores)
 
     final_log = None
     if not a.skip_final:
@@ -439,18 +442,18 @@ def main(a):
                     "scaler_mean": log["mu"], "scaler_std": log["sd"],
                     "rwr_restart_for_feature": RWR_RESTART, "args": vars(a),
                     "node_ids": list(ids), "n_seeds": int(f_mask.sum())},
-                   f"{R}/gcn_model.pt")
+                   f"{O}/gcn_model.pt")
         name = gene_names(P, a.raw)
         df = pd.DataFrame({"protein_id": ids, "gcn_score": sc, "degree": deg})
         df["gene"] = df.protein_id.map(name)
         df["is_seed"] = f_mask
         df = df.sort_values("gcn_score", ascending=False, kind="stable")
         df[["protein_id", "gcn_score", "degree", "gene", "is_seed"]].to_csv(
-            f"{R}/gcn_scores.csv", index=False)
+            f"{O}/gcn_scores.csv", index=False)
         rk = df[~df.is_seed].reset_index(drop=True)
         rk.insert(0, "rank", rk.index + 1)
         rk[["rank", "protein_id", "gene", "gcn_score", "degree", "is_seed"]].to_csv(
-            f"{R}/gcn_rankings.csv", index=False)
+            f"{O}/gcn_rankings.csv", index=False)
         final_log = dict(variant=a.primary, selected=log["selected"], epochs=log["epochs"],
                          grid=log["grid"], seconds=time.time() - tf)
         print(f"\nfinal run ({a.primary}): {f_mask.sum()} seeds, selected {log['selected']}, "
@@ -473,7 +476,7 @@ def main(a):
                              torch_geometric=torch_geometric.__version__,
                              sklearn=sklearn.__version__, scipy=scipy.__version__,
                              networkx=networkx.__version__, platform=platform.platform()))
-    with open(f"{R}/gcn_run_config.json", "w") as f:
+    with open(f"{O}/gcn_run_config.json", "w") as f:
         json.dump(cfg, f, indent=1, default=lambda o: o.item() if hasattr(o, "item") else str(o))
 
     cols = ["auroc", "auprc", "precision@100", "recall@100", "recall@500", "median_rank"]
@@ -486,7 +489,9 @@ def main(a):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--processed", default="data/processed")
-    p.add_argument("--results", default="results")
+    p.add_argument("--results", default="results",
+                   help="read: rwr_restart_experiment.csv, gcn_structural_features.csv (cache)")
+    p.add_argument("--out", default="results/archive/v1_gcn", help="write: v1 outputs (historical archive)")
     p.add_argument("--raw", default="data/raw")
     p.add_argument("--n_splits", type=int, default=10)
     p.add_argument("--variants", nargs="+", choices=list(VARIANTS), default=list(VARIANTS))

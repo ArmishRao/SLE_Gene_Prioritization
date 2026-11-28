@@ -136,7 +136,7 @@ def main(a):
     for r in cfg["reproducibility"]:
         assert r["max_abs_score_diff"] < 1e-6, r
     if sel["hybrid"] == "RWR-GCN_hybrid":
-        v1 = pd.read_csv("results/gcn_scores.csv").set_index("protein_id").gcn_score.loc[ids].values
+        v1 = pd.read_csv(f"{a.v1}/gcn_scores.csv").set_index("protein_id").gcn_score.loc[ids].values
         new = pd.read_csv(f"{FINAL}/hybrid_gcn_scores.csv").set_index("protein_id").score.loc[ids].values
         assert np.abs(v1 - new).max() < 1e-6
     ok(f"re-runs reproduce the historical per-split scores exactly: "
@@ -153,7 +153,7 @@ def main(a):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    for k, v in dict(processed="data/processed", results="results", m3="data/processed_m3",
+    for k, v in dict(processed="data/processed", results="results", m3="data/processed_m3", v1="results/archive/v1_gcn", v2="results/archive/v2_exploratory",
                      raw="data/raw", device="cpu").items():
         p.add_argument(f"--{k}", default=v)
     for k, v in dict(bagging=5, seed=42, threads=0, val_unlabeled=2000).items():

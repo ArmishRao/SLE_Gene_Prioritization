@@ -181,11 +181,11 @@ def inner_scores(name, a):
     """Per-split mean inner-validation AUPRC over bags >= 1 (bag 0 chose the hyperparameters)."""
     src = CONFIGS[name]["logs"]
     f = f"{FINAL}/runs/{safe(name)}.json"
-    if src == "final" or os.path.exists(f):
+    if src == "final":                  # v1/v2 candidates always use their historical logs
         if not os.path.exists(f): return None
         L = json.load(open(f))["splits"]
         return np.array([np.mean(x["inner_val_auprc_per_bag"][1:]) for x in L]), "results/final/runs"
-    path = f"{a.results}/{'gcn_run_config.json' if src == 'v1' else 'gcn_v2_run_config.json'}"
+    path = f"{a.v1}/gcn_run_config.json" if src == "v1" else f"{a.v2}/gcn_v2_run_config.json"
     rt = pd.DataFrame(json.load(open(path))["per_split_runtime"])
     rt = rt[rt.method == name].sort_values("split")
     return np.array([np.mean(x[1:]) for x in rt.inner_val_auprc_per_bag]), path
@@ -324,7 +324,7 @@ def cmd_final(a):
                                                                     exist_ok=True)
     # ---- reproducibility vs. the historical v1 / v2 per-split scores
     repro = []
-    hist_npz = {"v1": f"{a.results}/gcn_split_scores.npz", "v2": f"{a.results}/gcn_v2_split_scores.npz"}
+    hist_npz = {"v1": f"{a.v1}/gcn_split_scores.npz", "v2": f"{a.v2}/gcn_v2_split_scores.npz"}
     for m in set(roles.values()):
         src = CONFIGS[m]["logs"]
         if src not in hist_npz: continue
@@ -389,8 +389,8 @@ def cmd_final(a):
                                  refit="bag seed + 1", final_base=a.seed + 999),
                per_split_files={"standard GCN": "results/final/per_split/gcn_split{i}.csv",
                                 "hybrid RWR-GCN": "results/final/per_split/hybrid_gcn_split{i}.csv"},
-               historical_files_kept=["results/per_split/gcn_split{i}.csv (= v1 hybrid)",
-                                      "results/gcn_*.csv/.pt (v1)", "results/gcn_v2_* (v2)"],
+               historical_files_kept=["results/archive/v1_gcn/ (v1; per_split/gcn_split{i}.csv = v1 hybrid)",
+                                      "results/archive/v2_exploratory/ (v2, exploratory)"],
                versions=dict(python=platform.python_version(), torch=torch.__version__,
                              torch_geometric=torch_geometric.__version__,
                              sklearn=sklearn.__version__, scipy=scipy.__version__,
@@ -414,7 +414,10 @@ if __name__ == "__main__":
     p.add_argument("--configs", nargs="+", default=[])
     p.add_argument("--model"); p.add_argument("--out")
     p.add_argument("--processed", default="data/processed")
-    p.add_argument("--results", default="results")
+    p.add_argument("--results", default="results",
+                   help="RWR (Member 2) results + gcn_structural_features.csv cache")
+    p.add_argument("--v1", default="results/archive/v1_gcn", help="v1 GCN outputs (historical)")
+    p.add_argument("--v2", default="results/archive/v2_exploratory", help="v2 outputs (exploratory)")
     p.add_argument("--m3", default="data/processed_m3")
     p.add_argument("--raw", default="data/raw")
     p.add_argument("--n_splits", type=int, default=10)

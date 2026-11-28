@@ -1,16 +1,12 @@
-"""Compare the GCN v2 models with v1, RWR and the baselines (Member 3). Writes only *_v2 files.
+"""v2 (EXPLORATORY) comparison: GCN/MLP/APPNP + bio features, degree fix, ensemble (Member 3).
+Superseded by src/final_report.py (results/final/); kept so the v2 numbers stay reproducible.
 
-Usage (repo root, after src/gcn.py, src/compare_methods.py and src/gcn_v2.py):
-  python src/compare_methods_v2.py
-
-Reads  results/rwr_restart_experiment.csv, results/gcn_experiment.csv, results/gcn_v2_experiment.csv,
-       results/gcn_split_scores.npz, results/gcn_v2_split_scores.npz, results/gcn_v2_run_config.json,
-       results/{gcn,gcn_v2,rwr}_rankings.csv
-Writes results/performance_comparison_v2.csv  mean ± sd, all old + new methods
-       results/statistical_tests_v2.csv       Wilcoxon + Nadeau-Bengio corrected t-test
-       results/degree1_counts_v2.csv          degree-1 proteins in the final top 30 / 100
-       results/kegg_gcn_v2.csv                (via Member 2's src/kegg_check.py, unmodified)
-       results/figures/v2/{metric_boxplots,recall_at_k,score_vs_degree}.png
+Usage (repo root):  python src/compare_methods_v2.py
+Reads  results/{rwr_restart_experiment,rwr_scores,rwr_rankings,kegg_rwr}.csv            (Member 2)
+       results/archive/v1_gcn/{gcn_experiment.csv,gcn_split_scores.npz,gcn_scores.csv,gcn_rankings.csv,kegg_gcn.csv}
+       results/archive/v2_exploratory/gcn_v2_{experiment.csv,split_scores.npz,run_config.json,scores.csv,rankings.csv}
+Writes results/archive/v2_exploratory/{performance_comparison_v2,statistical_tests_v2,degree1_counts_v2,
+       kegg_gcn_v2}.csv (KEGG via Member 2's src/kegg_check.py, unmodified) and figures/*.png
 """
 import argparse, json, os, subprocess, sys
 import numpy as np, pandas as pd
@@ -29,15 +25,15 @@ GROUP_COLOR = {"v2": "#257de0", "v2 extra": "#6a4ce2", "v1": "#ee7fac", "RWR": "
 
 
 def main(a):
-    R, P = a.results, a.processed
-    F = f"{R}/figures/v2"; os.makedirs(F, exist_ok=True)
-    cfg = json.load(open(f"{R}/gcn_v2_run_config.json"))
+    R, P, D1, D2 = a.results, a.processed, a.v1, a.v2
+    F = f"{D2}/figures"; os.makedirs(F, exist_ok=True)
+    cfg = json.load(open(f"{D2}/gcn_v2_run_config.json"))
     main_v, ens = cfg["main"], cfg["ensemble"]
     fix = f"{main_v}+degfix"
     rwr_res = pd.read_csv(f"{R}/rwr_restart_experiment.csv")
     best = cfg["rwr_restarts"]
-    v1 = pd.read_csv(f"{R}/gcn_experiment.csv")
-    v2 = pd.read_csv(f"{R}/gcn_v2_experiment.csv")
+    v1 = pd.read_csv(f"{D1}/gcn_experiment.csv")
+    v2 = pd.read_csv(f"{D2}/gcn_v2_experiment.csv")
     assert list(v1.columns) == list(v2.columns) == list(rwr_res.columns)
     for m in ("degree", "random"):          # same splits + evaluation -> identical baselines
         y = v2[v2.method == m].sort_values("split")
@@ -71,7 +67,7 @@ def main(a):
                    f"{mu:.4f} ± {sd:.4f}" for mu, sd in zip(mean[c], std[c])]
     for c in cols:
         perf[f"{c}_mean"], perf[f"{c}_std"] = mean[c], std[c]
-    perf.to_csv(f"{R}/performance_comparison_v2.csv")
+    perf.to_csv(f"{D2}/performance_comparison_v2.csv")
     print(f"main v2 variant (inner validation): {main_v}")
     print(perf[["auroc", "auprc", "median_rank", "hits@100", "hits@500"]].to_string())
 
@@ -98,7 +94,7 @@ def main(a):
                           "wins": int((d > 0).sum()), "n_splits": len(d),
                           "wilcoxon_p": w.pvalue if w else np.nan,
                           "corrected_t": tc, "corrected_t_p": pc})
-    tests = pd.DataFrame(tests); tests.to_csv(f"{R}/statistical_tests_v2.csv", index=False)
+    tests = pd.DataFrame(tests); tests.to_csv(f"{D2}/statistical_tests_v2.csv", index=False)
     print("\npaired tests (corrected resampled t-test, Nadeau & Bengio)")
     print(tests.round(4).to_string(index=False))
 
@@ -107,8 +103,8 @@ def main(a):
     W = transition(A); n = len(ids)
     deg = np.asarray((A > 0).sum(axis=0)).ravel().astype(float)
     deg_w = np.asarray(A.sum(axis=0)).ravel()
-    S1 = np.load(f"{R}/gcn_split_scores.npz", allow_pickle=True)
-    S2 = np.load(f"{R}/gcn_v2_split_scores.npz", allow_pickle=True)
+    S1 = np.load(f"{D1}/gcn_split_scores.npz", allow_pickle=True)
+    S2 = np.load(f"{D2}/gcn_v2_split_scores.npz", allow_pickle=True)
     assert (S1["protein_id"] == ids).all() and (S2["protein_id"] == ids).all()
     n_splits = res[res.method == main_v].split.nunique()
     per = []
@@ -127,9 +123,9 @@ def main(a):
     # ------------------------------------------------------------ degree-1 counts
     lab = pd.read_csv(f"{P}/labelled_genes.csv")
     is_seed = np.isin(ids, lab["#string_protein_id"].values)
-    old = pd.read_csv(f"{R}/gcn_scores.csv").set_index("protein_id").gcn_score.loc[ids].values
+    old = pd.read_csv(f"{D1}/gcn_scores.csv").set_index("protein_id").gcn_score.loc[ids].values
     rs = pd.read_csv(f"{R}/rwr_scores.csv").set_index("protein_id").rwr_score.loc[ids].values
-    new = pd.read_csv(f"{R}/gcn_v2_scores.csv").set_index("protein_id").gcn_score.loc[ids].values
+    new = pd.read_csv(f"{D2}/gcn_v2_scores.csv").set_index("protein_id").gcn_score.loc[ids].values
     finals = {"RWR-GCN_hybrid (v1, before)": old,
               f"{main_v} (v2, no degree rule)": S2["final_raw"],
               f"{main_v} (v2 final, rule {cfg['final']['degree_rule']})": new, "RWR": rs}
@@ -149,17 +145,17 @@ def main(a):
             t30.append((dg[:30] == 1).sum()); t100.append((dg[:100] == 1).sum())
         d1.append({"scope": f"mean over {n_splits} splits", "ranking": m,
                    "degree1_top30": np.mean(t30), "degree1_top100": np.mean(t100)})
-    d1 = pd.DataFrame(d1); d1.to_csv(f"{R}/degree1_counts_v2.csv", index=False)
+    d1 = pd.DataFrame(d1); d1.to_csv(f"{D2}/degree1_counts_v2.csv", index=False)
     print("\ndegree-1 proteins among the top-ranked non-seed candidates")
     print(d1.round(3).to_string(index=False))
 
     # ------------------------------------------------------------ KEGG (Member 2's script)
     out = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "kegg_check.py"),
-                          "--ranking", f"{R}/gcn_v2_rankings.csv", "--name", "gcn_v2",
-                          "--results", R], capture_output=True, text=True)
+                          "--ranking", f"{D2}/gcn_v2_rankings.csv", "--name", "gcn_v2",
+                          "--results", D2], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr[-800:]
-    kg = pd.read_csv(f"{R}/kegg_gcn_v2.csv")
-    comp = kg.merge(pd.read_csv(f"{R}/kegg_gcn.csv"), on=["set", "K"], suffixes=("_v2", "_v1")) \
+    kg = pd.read_csv(f"{D2}/kegg_gcn_v2.csv")
+    comp = kg.merge(pd.read_csv(f"{D1}/kegg_gcn.csv"), on=["set", "K"], suffixes=("_v2", "_v1")) \
         .merge(pd.read_csv(f"{R}/kegg_rwr.csv").add_suffix("_rwr").rename(
             columns={"set_rwr": "set", "K_rwr": "K"}), on=["set", "K"])
     print("\nKEGG hsa05322 (non-seed pathway genes in the top K)")
@@ -167,8 +163,8 @@ def main(a):
                 "hypergeom_p_v2", "auroc_v2", "auroc_v1", "auroc_rwr"]].round(4).to_string(index=False))
 
     # ------------------------------------------------------------ top 20
-    rk = pd.read_csv(f"{R}/gcn_v2_rankings.csv")
-    rr = pd.read_csv(f"{R}/rwr_rankings.csv"); gr1 = pd.read_csv(f"{R}/gcn_rankings.csv")
+    rk = pd.read_csv(f"{D2}/gcn_v2_rankings.csv")
+    rr = pd.read_csv(f"{R}/rwr_rankings.csv"); gr1 = pd.read_csv(f"{D1}/gcn_rankings.csv")
     top = rk.head(20).copy()
     top["rwr_rank"] = top.protein_id.map(dict(zip(rr.protein_id, rr["rank"])))
     top["v1_rank"] = top.protein_id.map(dict(zip(gr1.protein_id, gr1["rank"])))
@@ -237,5 +233,7 @@ def main(a):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--processed", default="data/processed")
-    p.add_argument("--results", default="results")
+    p.add_argument("--results", default="results", help="RWR (Member 2) results")
+    p.add_argument("--v1", default="results/archive/v1_gcn")
+    p.add_argument("--v2", default="results/archive/v2_exploratory")
     main(p.parse_args())
