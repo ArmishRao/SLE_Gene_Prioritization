@@ -5,11 +5,8 @@ Written before any of the within-family comparisons below were computed. Impleme
 
 ## Scope
 - The primary methods are RWR (Member 2), **standard GCN** and **hybrid RWR-GCN**.
-- Selection takes place only *within* the GCN family. MLP and APPNP are controls/ablations and
-  cannot be selected.
-- Earlier finding, kept on record: in the v2 cross-architecture selection, MLP_hybrid+bio had the
-  highest inner-validation AUPRC (0.118). That result stands. It is not used here because the
-  research question concerns GCNs.
+- Selection takes place only *within* the GCN family. APPNP is a control/ablation and cannot be
+  selected.
 
 ## Candidates (ordered from simplest to most complex)
 | family | id | candidate | features | source of logs |

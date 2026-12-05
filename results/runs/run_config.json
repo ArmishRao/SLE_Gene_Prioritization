@@ -4,7 +4,7 @@
   "hybrid": "RWR-GCN_hybrid_smoothed",
   "hybrid_degree_comparator": "RWR-GCN_hybrid",
   "rule": "simplest candidate within one Nadeau-Bengio-corrected SE of the best mean inner-validation AUPRC (bags 1-4)",
-  "protocol": "results/final/selection_protocol.md"
+  "protocol": "results/runs/selection_protocol.md"
  },
  "roles": {
   "gcn": "GCN_structural+bio",
@@ -141,8 +141,8 @@
   "final_base": 1041
  },
  "per_split_files": {
-  "standard GCN": "results/final/per_split/gcn_split{i}.csv",
-  "hybrid RWR-GCN": "results/final/per_split/hybrid_gcn_split{i}.csv"
+  "standard GCN": "results/gcn/per_split/gcn_split{i}.csv",
+  "hybrid RWR-GCN": "results/hybrid_gcn/per_split/hybrid_gcn_split{i}.csv"
  },
  "historical_files_kept": [
   "results/per_split/gcn_split{i}.csv (= v1 hybrid)",

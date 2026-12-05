@@ -5,7 +5,7 @@ Usage (repo root):
 """
 import argparse, os
 import numpy as np, pandas as pd, scipy.sparse as sp
-from evaluation import evaluate
+from evaluation import evaluate, METRICS
 
 def load_network(path):
     e = pd.read_csv(path)
@@ -45,7 +45,6 @@ def main(a):
     ids, idx, A = load_network(f"{P}/high_confidence_ppi.csv")
     W = transition(A); n = len(ids)
     deg = np.asarray((A > 0).sum(axis=0)).ravel().astype(float)
-    deg_w = np.asarray(A.sum(axis=0)).ravel()
     print(f"network: {n} nodes, {A.nnz // 2} edges")
     os.makedirs(a.results, exist_ok=True)
 
@@ -59,25 +58,20 @@ def main(a):
             sc = rwr(W, np.where(s_mask)[0], r)
             rows.append({"split": i, "method": "RWR", "restart": r, **evaluate(sc, cand, t_mask)})
             if r == a.curve_restart:     # save full scores for the Recall@K / ROC curves
-                os.makedirs(f"{a.results}/per_split", exist_ok=True)
+                os.makedirs(f"{a.results}/rwr/per_split", exist_ok=True)
                 pd.DataFrame({"protein_id": ids, "score": sc, "degree": deg,
                               "is_seed": s_mask, "is_test": t_mask}
-                             ).to_csv(f"{a.results}/per_split/rwr_split{i}.csv", index=False)
-            sc2 = sc / np.sqrt(np.maximum(deg_w, 1e-12))   # degree-corrected variant (reduces hub bias)
-            rows.append({"split": i, "method": "RWR_degnorm", "restart": r, **evaluate(sc2, cand, t_mask)})
+                             ).to_csv(f"{a.results}/rwr/per_split/rwr_split{i}.csv", index=False)
         rows.append({"split": i, "method": "degree", "restart": np.nan, **evaluate(deg, cand, t_mask)})
         rng = np.random.default_rng(i)
         rows.append({"split": i, "method": "random", "restart": np.nan, **evaluate(rng.random(n), cand, t_mask)})
     res = pd.DataFrame(rows)
     res.to_csv(f"{a.results}/rwr_restart_experiment.csv", index=False)
     summ = res.groupby(["method", "restart"], dropna=False)[
-        ["auroc", "auprc", "recall@100", "recall@500", "median_rank"]].mean().round(3)
+        METRICS].mean().round(3)
     print(summ.to_string())
 
-    # final rankings: all labelled genes are seeds, best restart by mean AUPRC
-    # final method: plain RWR (classical baseline); restart chosen by mean AUROC over the splits.
-    # (degree-corrected RWR is reported in the experiment table only: it floats low-degree
-    #  leaf proteins next to seeds to the top, which are poor candidates.)
+    # final rankings: all labelled genes are seeds; restart chosen by mean AUROC over the splits
     rw = res[res.method == "RWR"].groupby("restart").auroc.mean()
     best = a.final_restart if a.final_restart else rw.idxmax()
     lab = pd.read_csv(f"{P}/labelled_genes.csv")

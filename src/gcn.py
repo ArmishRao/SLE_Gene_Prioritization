@@ -1,37 +1,37 @@
-"""v1 (historical) GCN prioritisation of SLE genes.  Member 3.
-Superseded by src/gcn_final.py for the final models; its functions are reused by gcn_v2.py and
-gcn_final.py, so this file must be kept.
+"""Standard GCN and hybrid RWR-GCN for SLE gene prioritisation (Member 3).
 
-Same network (STRING >= 700, node order of rwr.load_network), same 10 seed/test splits and
-same evaluation (evaluation.evaluate) as Member 2's RWR, so all numbers are directly comparable.
+Two models, trained and evaluated the same way as RWR (same network, same 10 seed/test splits,
+same evaluation.evaluate):
+  standard   GCN on 7 structural + 40 HPA expression + 64 Node2Vec features (no seed-derived input)
+  hybrid     GCN on 7 structural + 3 seed-derived features (seed-neighbour fraction, smoothed;
+             seed-neighbour count; leave-one-out RWR score)
 
 Usage (repo root):
-  python src/gcn.py                         # all 4 model variants x 10 splits + final model
-  python src/gcn.py --variants RWR-GCN_hybrid --bagging 1   # quick run of one variant
-  python src/gcn.py --device cuda           # GPU (default: cuda if available, else cpu)
-Outputs go to --out (results/archive/v1_gcn/); this v1 run is historical. Final models: src/gcn_final.py.
+  python src/gcn.py standard              # 10 splits + final model on all 298 genes
+  python src/gcn.py hybrid
+  python src/gcn.py standard --skip_final # only the 10-split evaluation
+  python src/gcn.py hybrid --skip_splits  # only the final model / ranking
+  python src/gcn.py predict --model results/hybrid_gcn/hybrid_gcn_model.pt --out scores.csv
+The standard model needs data/processed_m3/ (python src/bio_features.py) first.
 
-Model variants (identical training protocol, identical inner validation splits):
-  GCN_structural   GCN on label-free structural features only (a pure graph model)
-  RWR-GCN_hybrid   GCN on structural + seed-derived features, INCLUDING an RWR score.
-                   This is a hybrid RWR-GCN, not a method independent of RWR.  (primary model)
-  MLP_structural   same features as GCN_structural, no graph convolution
-  MLP_hybrid       same features as RWR-GCN_hybrid, no graph convolution
-The primary model (used for the final ranking and results/archive/v1_gcn/per_split/gcn_split*.csv) is fixed
-in advance (--primary); it is NOT chosen by looking at outer-test performance.
+Outputs (under --results, default results/):
+  standard: gcn/per_split/gcn_split{i}.csv, gcn/gcn_model.pt, gcn/gcn_scores.csv, gcn_rankings.csv
+  hybrid:   hybrid_gcn/per_split/hybrid_gcn_split{i}.csv, hybrid_gcn/hybrid_gcn_model.pt,
+            hybrid_gcn/hybrid_gcn_scores.csv, hybrid_gcn/hybrid_gcn_rankings.csv
+  both:     runs/<config>_experiment.csv (AUROC, AUPRC, Recall@500 per split),
+            runs/<config>.json (selected settings, inner validation, training history),
+            runs/<config>.npz (per-split scores and inner-validation predictions)
 
-Protocol per split (test genes are never touched until evaluation):
-  1. features: structural (label-free, computed once and cached) + seed-aware features from that
-     split's seeds only, computed leave-one-out for the seeds themselves.
-  2. inner validation: 20% of the seeds + 2000 random unlabeled nodes. Inner-validation seeds are
-     removed from the seed set used to build features for inner training.
-  3. hyperparameters (hidden size x number of layers) chosen by inner-validation AUPRC.
-  4. bagging: B models, each with its own inner split / negatives / init, early-stopped on its
-     inner validation set, then refit on all seeds for the selected number of epochs.
-     Their sigmoid scores are averaged.
-  5. evaluate(scores, candidate_mask=~seed_mask, test_mask) -- identical to rwr.py.
-Positive-unlabeled learning: positives = seeds; each epoch negatives are re-sampled at random
-from the unlabeled (non-seed) nodes. Unlabeled genes are NOT assumed to be non-SLE genes.
+Protocol per split (test genes are used only by evaluate()):
+  1. Features: structural (label-free, cached) [+ bio] [+ seed-derived from this split's seeds,
+     leave-one-out for the seeds themselves].
+  2. Inner validation: 20% of the seeds + 2000 unlabeled nodes, drawn per bag.
+  3. Hybrid only: seed-fraction smoothing (cnt + a) / (deg + b) chosen on inner AUPRC (bag 0).
+  4. Hidden size x layers chosen on inner AUPRC (bag 0).
+  5. 5 bagged models, each early-stopped on its own inner validation, refit on all seeds for that
+     number of epochs; sigmoid scores averaged.
+Positive-unlabeled training: positives = seeds; negatives re-sampled from unlabeled nodes every
+epoch. Unlabeled genes are not assumed to be non-SLE genes.
 """
 import argparse, json, os, platform, random, sys, time
 import numpy as np, pandas as pd
@@ -40,19 +40,22 @@ from sklearn.metrics import average_precision_score
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rwr import load_network, transition, rwr, masks          # noqa: E402
-from evaluation import evaluate                                # noqa: E402
+from evaluation import evaluate, METRICS                       # noqa: E402
 
 STRUCT = ["degree", "weighted_degree", "log_degree", "clustering",
           "pagerank", "kcore", "betweenness"]
 SEEDF = ["seed_nb_frac", "seed_nb_count", "seed_rwr"]
-RWR_RESTART = 0.7
-VARIANTS = {"GCN_structural": ("gcn", "structural"),
-            "RWR-GCN_hybrid": ("gcn", "hybrid"),
-            "MLP_structural": ("mlp", "structural"),
-            "MLP_hybrid": ("mlp", "hybrid")}
-RWR_COLS = ["split", "method", "restart", "n_candidates", "n_test", "auroc", "auprc",
-            "median_rank", "precision@50", "recall@50", "precision@100", "recall@100",
-            "precision@200", "recall@200", "precision@500", "recall@500"]
+RWR_RESTART = 0.7                                              # restart for the seed RWR feature
+SMOOTH_GRID = [(0.0, 0.0), (0.0, 2.0), (0.0, 5.0), (0.05, 2.0), (0.05, 5.0)]   # (0,0) = raw fraction
+COLS = ["split", "method", "n_candidates", "n_test"] + METRICS
+
+MODELS = {
+    "standard": dict(config="GCN_structural+bio", feats="structural", bio=True,
+                     folder="gcn", prefix="gcn", ranking="gcn_rankings.csv"),
+    "hybrid": dict(config="RWR-GCN_hybrid_smoothed", feats="hybrid", bio=False,
+                   folder="hybrid_gcn", prefix="hybrid_gcn", ranking="hybrid_gcn/hybrid_gcn_rankings.csv"),
+}
+BY_CONFIG = {m["config"]: k for k, m in MODELS.items()}
 
 
 def set_seed(s):
@@ -63,6 +66,9 @@ def set_seed(s):
 def zscore(X):
     mu, sd = X.mean(0), X.std(0); sd[sd == 0] = 1.0
     return ((X - mu) / sd).astype(np.float32), mu, sd
+
+
+def safe(name): return name.replace("+", "_plus_")
 
 
 # ----------------------------------------------------------------------------- features
@@ -78,7 +84,7 @@ def structural_features(ids, A, cache, n_bc=500, seed=0):
     Ab = (A > 0).astype(float)
     deg = np.asarray(Ab.sum(axis=0)).ravel()
     degw = np.asarray(A.sum(axis=0)).ravel()
-    G = nx.from_scipy_sparse_array(A)                 # node i == ids[i]; edge attr "weight"
+    G = nx.from_scipy_sparse_array(A)
     clus = nx.clustering(G)
     pr = nx.pagerank(G, weight="weight")
     core = nx.core_number(G)
@@ -93,9 +99,27 @@ def structural_features(ids, A, cache, n_bc=500, seed=0):
     return X
 
 
+def transform_structural(Xs):
+    X = Xs.copy()
+    X[:, STRUCT.index("pagerank")] = np.log10(X[:, STRUCT.index("pagerank")] + 1e-12)
+    X[:, STRUCT.index("betweenness")] = np.log1p(X[:, STRUCT.index("betweenness")] * 1e4)
+    return X
+
+
+def load_bio(path_csv, path_n2v, ids):
+    """HPA expression features + Node2Vec embedding, in network node order."""
+    b = pd.read_csv(path_csv).set_index("protein_id")
+    assert set(b.index) == set(ids), "bio_features.csv does not cover the network nodes"
+    b = b.loc[ids]
+    n2v_ids = pd.read_csv(path_n2v.replace(".npy", "_ids.csv")).protein_id.values
+    assert (n2v_ids == np.asarray(ids)).all(), "node2vec rows not in rwr.load_network order"
+    E = np.load(path_n2v)
+    names = list(b.columns) + [f"n2v_{i}" for i in range(E.shape[1])]
+    return np.column_stack([b.values.astype(float), E.astype(float)]), names
+
+
 def self_return(W, seed_idx, restart, tol=1e-10, max_iter=1000):
-    """p_s(s) for each seed s: probability mass a single-seed walk from s puts back on s.
-    Same iteration as rwr.rwr, all seeds at once (one column per seed)."""
+    """For each seed s, the probability mass a single-seed walk from s puts back on s."""
     n, k = W.shape[0], len(seed_idx)
     Wc = W.tocsr()
     Wt = torch.sparse_csr_tensor(torch.as_tensor(Wc.indptr, dtype=torch.int64),
@@ -113,43 +137,43 @@ def self_return(W, seed_idx, restart, tol=1e-10, max_iter=1000):
 
 
 def seed_features(Ab, deg, W, seed_mask, restart=RWR_RESTART):
-    """Features derived from the seed set only (never from test genes). Returns log-transformed,
-    unstandardised [frac, log1p(count), log10(rwr)].
-
-    Leave-one-out for the seeds themselves: a seed's RWR score excludes its own restart mass and
-    its neighbour counts never include itself (no self-loops), so a seed looks like a held-out
-    disease gene would. Without this, seeds get ~500x the RWR score of any other node and the
-    model would learn "is a seed" instead of "looks like an SLE gene".
-    """
+    """[frac, log1p(count), log10(rwr)] from the seed set only, leave-one-out for the seeds
+    (otherwise seeds get ~500x the RWR score of any other node and the model learns "is a seed")."""
     seed_idx = np.where(seed_mask)[0]; k = len(seed_idx)
     cnt = Ab @ seed_mask.astype(float)
     frac = cnt / np.maximum(deg, 1)
-    p = rwr(W, seed_idx, restart)                      # = mean of the k single-seed walks
+    p = rwr(W, seed_idx, restart)
     p_loo = p.copy()
     p_loo[seed_idx] = (k * p[seed_idx] - self_return(W, seed_idx, restart)) / (k - 1)
     return np.column_stack([frac, np.log1p(cnt), np.log10(np.maximum(p_loo, 0) + 1e-12)])
 
 
-def transform_structural(Xs):
-    X = Xs.copy()
-    X[:, STRUCT.index("pagerank")] = np.log10(X[:, STRUCT.index("pagerank")] + 1e-12)
-    X[:, STRUCT.index("betweenness")] = np.log1p(X[:, STRUCT.index("betweenness")] * 1e4)
-    return X
+def smooth_frac(seedfeat, deg, ab):
+    """(seed-neighbour count + a) / (degree + b); (0, 0) is the raw fraction."""
+    if ab is not None and tuple(float(v) for v in ab) == (0.0, 0.0):
+        return seedfeat[:, 0].copy()
+    a_, b_ = ab
+    cnt = np.expm1(seedfeat[:, 1])                    # seed_features stores log1p(count)
+    return (cnt + a_) / np.maximum(deg + b_, 1e-12)
 
 
-def assemble(Xs_t, Xseed, which):
-    """Standardised feature matrix for a feature set ('structural' or 'hybrid')."""
-    X = Xs_t if which == "structural" else np.column_stack([Xs_t, Xseed])
-    names = STRUCT if which == "structural" else STRUCT + SEEDF
-    Z, mu, sd = zscore(X)
+def feature_matrix(ctx, seedfeat, feats, ab):
+    X = [ctx["Xs_t"], ctx["Xbio"]]
+    if feats == "hybrid":
+        sf = seedfeat.copy(); sf[:, 0] = smooth_frac(seedfeat, ctx["deg"], ab); X.append(sf)
+    return np.column_stack(X)
+
+
+def assemble(ctx, seedfeat, feats, ab):
+    names = STRUCT + ctx["bio_names"] + (SEEDF if feats == "hybrid" else [])
+    Z, mu, sd = zscore(feature_matrix(ctx, seedfeat, feats, ab))
     return Z, names, mu, sd
 
 
 # ----------------------------------------------------------------------------- model
 class _SymSpMM(torch.autograd.Function):
-    """adj @ x whose backward reuses adj. Valid because the GCN-normalised adjacency
-    D^-1/2 (A+I) D^-1/2 is symmetric. Avoids torch's slow CSR transpose in backward
-    (~6x faster on CPU); outputs/gradients identical to stock GCNConv up to float rounding."""
+    """adj @ x whose backward reuses adj (valid: the GCN-normalised adjacency is symmetric).
+    Avoids torch's slow CSR transpose in backward; same result as stock GCNConv."""
     @staticmethod
     def forward(ctx, adj, x):
         ctx.adj = adj
@@ -164,45 +188,43 @@ def _conv_cls():
     from torch_geometric.nn import GCNConv
 
     class SymGCNConv(GCNConv):
-        """PyG GCNConv (same weights, edge-weighted symmetric normalisation, self-loops);
-        only the sparse aggregation kernel is replaced by _SymSpMM."""
         def message_and_aggregate(self, adj_t, x):
             return _SymSpMM.apply(adj_t, x)
     return SymGCNConv
 
 
 class NodeScorer(nn.Module):
-    """L x (GCNConv | Linear) -> ReLU -> dropout, then Linear -> one logit per node."""
-    def __init__(self, d_in, hidden, layers, dropout, conv=True):
+    """L x GCNConv (edge-weighted, symmetric normalisation, self-loops) -> ReLU -> dropout,
+    then Linear -> one logit per node."""
+    def __init__(self, d_in, hidden, layers, dropout):
         super().__init__()
-        Conv = _conv_cls() if conv else None
+        Conv = _conv_cls()
         dims = [d_in] + [hidden] * layers
-        self.conv = conv
-        self.layers = nn.ModuleList(
-            Conv(dims[i], dims[i + 1], cached=True, normalize=True) if conv
-            else nn.Linear(dims[i], dims[i + 1]) for i in range(layers))
+        self.layers = nn.ModuleList(Conv(dims[i], dims[i + 1], cached=True, normalize=True)
+                                    for i in range(layers))
         self.out = nn.Linear(hidden, 1)
         self.dropout = dropout
 
     def forward(self, x, adj):
         for l in self.layers:
-            x = l(x, adj) if self.conv else l(x)
-            x = F.dropout(F.relu(x), self.dropout, self.training)
+            x = F.dropout(F.relu(l(x, adj)), self.dropout, self.training)
         return self.out(x).squeeze(-1)
 
 
-def train_model(x, adj, pos, pool, hp, seed, epochs, dev, val=None, patience=30,
-                min_epochs=20, warmup=10):
+def build(hp, d_in):
+    return NodeScorer(d_in, hp["hidden"], hp["layers"], hp["dropout"])
+
+
+def train(x, adj, pos, pool, hp, seed, epochs, dev, val=None, patience=30, min_epochs=20,
+          warmup=10):
     """PU training on positives `pos`; negatives re-sampled every epoch from `pool`.
-    val=(val_pos, val_unl): early stopping on inner-validation AUPRC, returns best epoch.
-    val=None: train exactly `epochs` epochs. A fresh model is created on every call."""
+    val=(val_pos, val_unl): early stopping on inner-validation AUPRC (best epoch returned).
+    val=None: train exactly `epochs` epochs."""
     set_seed(seed)
     rng = np.random.default_rng(seed)
-    m = NodeScorer(x.shape[1], hp["hidden"], hp["layers"], hp["dropout"],
-                   conv=(hp["model"] == "gcn")).to(dev)
+    m = build(hp, x.shape[1]).to(dev)
     opt = torch.optim.Adam(m.parameters(), lr=hp["lr"], weight_decay=hp["weight_decay"])
     n_neg = min(hp["neg_ratio"] * len(pos), len(pool))
-    # class-imbalance handling: pos_weight makes positives and sampled negatives weigh equally
     lossf = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(n_neg / len(pos), device=dev))
     y = torch.cat([torch.ones(len(pos)), torch.zeros(n_neg)]).to(dev)
     pos_t = torch.as_tensor(pos, device=dev)
@@ -210,14 +232,13 @@ def train_model(x, adj, pos, pool, hp, seed, epochs, dev, val=None, patience=30,
         vidx = torch.as_tensor(np.concatenate(val), device=dev)
         vy_np = np.r_[np.ones(len(val[0])), np.zeros(len(val[1]))]
         vy = torch.as_tensor(vy_np, dtype=torch.float32, device=dev)
-        vloss = nn.BCEWithLogitsLoss(
-            pos_weight=torch.tensor(len(val[1]) / len(val[0]), device=dev))
+        vloss = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(len(val[1]) / len(val[0]),
+                                                             device=dev))
     hist, best, best_ep, best_state, bad = [], -1.0, 1, None, 0
     for ep in range(1, epochs + 1):
         m.train(); opt.zero_grad()
         neg = torch.as_tensor(rng.choice(pool, n_neg, replace=False), device=dev)
-        out = m(x, adj)
-        loss = lossf(out[torch.cat([pos_t, neg])], y)
+        loss = lossf(m(x, adj)[torch.cat([pos_t, neg])], y)
         loss.backward(); opt.step()
         rec = {"epoch": ep, "train_loss": loss.item()}
         if val is not None:
@@ -226,8 +247,7 @@ def train_model(x, adj, pos, pool, hp, seed, epochs, dev, val=None, patience=30,
                 o = m(x, adj)[vidx]
             rec["val_loss"] = vloss(o, vy).item()
             rec["val_auprc"] = average_precision_score(vy_np, o.cpu().numpy())
-            # checkpoints are eligible only after a short warm-up: with ~48 inner-validation
-            # positives the AUPRC is noisy, and a near-untrained epoch-1 model could win by chance
+            # warm-up: with ~48 inner-validation positives an untrained epoch could win by chance
             if ep >= warmup and rec["val_auprc"] > best:
                 best, best_ep, bad = rec["val_auprc"], ep, 0
                 best_state = {k: v.detach().clone() for k, v in m.state_dict().items()}
@@ -240,7 +260,7 @@ def train_model(x, adj, pos, pool, hp, seed, epochs, dev, val=None, patience=30,
             hist.append(rec)
     if val is not None and best_state is not None:
         m.load_state_dict(best_state)
-    elif val is not None:                              # stopped before warm-up ended
+    elif val is not None:
         best_ep, best = len(hist), hist[-1]["val_auprc"]
     return m, (best_ep if val is not None else epochs), best, hist
 
@@ -253,15 +273,16 @@ def predict(m, x, adj):
 
 # ----------------------------------------------------------------------------- one seed set
 class SeedSet:
-    """Everything that depends on one seed set (one split, or the final 298 genes):
-    full-seed features and, per bag, the inner validation split and its inner features.
-    Inner splits depend only on (base_seed, bag), so all variants share them (paired)."""
-    def __init__(self, seed_mask, ctx, a, base_seed):
+    """Everything that depends on one seed set (one split, or the final 298 genes): per bag, the
+    inner validation split, its negative pool and (hybrid) its seed features."""
+    def __init__(self, seed_mask, ctx, a, base_seed, need_seedfeat):
         self.mask = seed_mask
         seeds = np.where(seed_mask)[0]
         unl = np.where(~seed_mask)[0]
         self.seeds, self.unl = seeds, unl
-        self.full_seedfeat = seed_features(ctx["Ab"], ctx["deg"], ctx["W"], seed_mask)
+        sfeat = (lambda m: seed_features(ctx["Ab"], ctx["deg"], ctx["W"], m)) if need_seedfeat \
+            else (lambda m: None)
+        self.full_seedfeat = sfeat(seed_mask)
         self.bags = []
         for b in range(a.bagging):
             sb = base_seed + 1000 * b
@@ -269,79 +290,100 @@ class SeedSet:
             vpos = rng.choice(seeds, max(1, int(round(a.val_frac * len(seeds)))), replace=False)
             inner = seed_mask.copy(); inner[vpos] = False
             vunl = rng.choice(unl, min(a.val_unlabeled, len(unl) // 4), replace=False)
-            self.bags.append(dict(
-                seed=sb, vpos=vpos, vunl=vunl, inner_pos=np.where(inner)[0],
-                pool=np.setdiff1d(unl, vunl),               # negatives never from inner-val
-                seedfeat=seed_features(ctx["Ab"], ctx["deg"], ctx["W"], inner)))
+            self.bags.append(dict(seed=sb, vpos=vpos, vunl=vunl, inner_pos=np.where(inner)[0],
+                                  pool=np.setdiff1d(unl, vunl),     # negatives never from inner-val
+                                  seedfeat=sfeat(inner)))
 
 
-def fit_variant(variant, S, ctx, a, keep_models=False):
-    """Hyperparameter selection on inner validation (bag 0) + bagged PU fit + refit.
-    Returns averaged scores and a log dict."""
-    model, feats = VARIANTS[variant]
+def fit(feats, S, ctx, a, keep_models=False):
+    """Inner-validation selection (bag 0) of smoothing (hybrid) and architecture, then the bagged
+    fit. Returns (scores on all nodes, inner-validation predictions, log)."""
     dev, adj = ctx["dev"], ctx["adj"]
     to_t = lambda z: torch.from_numpy(z).to(dev)
-    x_full, names, mu, sd = assemble(ctx["Xs_t"], S.full_seedfeat, feats)
-    x_full = to_t(x_full)
-    base = dict(model=model, dropout=a.dropout, lr=a.lr, weight_decay=a.weight_decay,
+    base = dict(model="gcn", dropout=a.dropout, lr=a.lr, weight_decay=a.weight_decay,
                 neg_ratio=a.neg_ratio)
     grid = [dict(base, hidden=h, layers=l) for l in a.grid_layers for h in a.grid_hidden]
-
-    # -- hyperparameter selection: inner-validation AUPRC on bag 0 (no test genes involved)
     b0 = S.bags[0]
-    x_in0 = to_t(assemble(ctx["Xs_t"], b0["seedfeat"], feats)[0])
-    sel = []
-    for hp in grid:
-        _, ep, vap, hist = train_model(x_in0, adj, b0["inner_pos"], b0["pool"], hp, b0["seed"],
-                                       a.epochs, dev, (b0["vpos"], b0["vunl"]),
-                                       a.patience, a.min_epochs, a.warmup)
-        sel.append(dict(hidden=hp["hidden"], layers=hp["layers"], val_auprc=vap,
-                        best_epoch=ep, hist=hist))
-    k = int(np.argmax([s["val_auprc"] for s in sel]))
-    hp = grid[k]
+    run = lambda x, hp, B: train(x, adj, B["inner_pos"], B["pool"], hp, B["seed"], a.epochs, dev,
+                                 (B["vpos"], B["vunl"]), a.patience, a.min_epochs, a.warmup)
+    sel, cache = [], {}
 
-    scores, models, epochs_used, val_aps = np.zeros(len(S.mask)), [], [], []
+    def trial(hp, ab, stage):
+        key = (tuple(sorted(hp.items())), ab)
+        if key not in cache:
+            x = to_t(assemble(ctx, b0["seedfeat"], feats, ab)[0])
+            m, ep, vap, hist = run(x, hp, b0)
+            cache[key] = dict(ep=ep, vap=vap, hist=hist, inner=predict(m, x, adj))
+        r = cache[key]
+        sel.append(dict(stage=stage, hidden=hp["hidden"], layers=hp["layers"],
+                        smooth_a=ab[0] if ab else np.nan, smooth_b=ab[1] if ab else np.nan,
+                        val_auprc=r["vap"], best_epoch=r["ep"]))
+        return r
+
+    ab = None
+    if feats == "hybrid":                    # stage 1: smoothing, with the default architecture
+        res = [trial(grid[0], g, "smoothing") for g in SMOOTH_GRID]
+        ab = SMOOTH_GRID[int(np.argmax([r["vap"] for r in res]))]
+        for r, g in zip(sel[-len(SMOOTH_GRID):], SMOOTH_GRID): r["selected"] = g == ab
+    n0 = len(sel)                            # stage 2: architecture
+    res = [trial(hp, ab, "architecture") for hp in grid]
+    k = int(np.argmax([r["vap"] for r in res]))
+    hp = grid[k]
+    for i, r in enumerate(sel[n0:]): r["selected"] = i == k
+
+    x_full, names, mu, sd = assemble(ctx, S.full_seedfeat, feats, ab)
+    x_full = to_t(x_full)
+    scores, inner, models, epochs_used, val_aps = np.zeros(len(S.mask)), [], [], [], []
     for bi, B in enumerate(S.bags):
-        if bi == 0:                                    # reuse the selection run of bag 0
-            ep, vap, hist0 = sel[k]["best_epoch"], sel[k]["val_auprc"], sel[k]["hist"]
+        if bi == 0:                          # reuse the selection run of bag 0
+            r = res[k]; ep, vap, hist0, s_in = r["ep"], r["vap"], r["hist"], r["inner"]
         else:
-            x_in = to_t(assemble(ctx["Xs_t"], B["seedfeat"], feats)[0])
-            _, ep, vap, _ = train_model(x_in, adj, B["inner_pos"], B["pool"], hp, B["seed"],
-                                        a.epochs, dev, (B["vpos"], B["vunl"]),
-                                        a.patience, a.min_epochs, a.warmup)
-        # refit on ALL seeds (features from all seeds) for the early-stopped epoch count
-        m, _, _, _ = train_model(x_full, adj, S.seeds, S.unl, hp, B["seed"] + 1, ep, dev)
+            x_in = to_t(assemble(ctx, B["seedfeat"], feats, ab)[0])
+            m_in, ep, vap, _ = run(x_in, hp, B)
+            s_in = predict(m_in, x_in, adj)
+        inner.append((s_in, B))
+        m, _, _, _ = train(x_full, adj, S.seeds, S.unl, hp, B["seed"] + 1, ep, dev)
         scores += predict(m, x_full, adj) / len(S.bags)
         epochs_used.append(ep); val_aps.append(vap)
         if keep_models: models.append({k_: v.cpu() for k_, v in m.state_dict().items()})
-    log = dict(selected=dict(hidden=hp["hidden"], layers=hp["layers"]),
-               grid=[{k_: v for k_, v in s.items() if k_ != "hist"} for s in sel],
-               epochs=epochs_used, inner_val_auprc=val_aps, hist=hist0, hp=hp,
-               models=models, names=names, mu=mu, sd=sd)
-    return scores, log
+    log = dict(selected=dict(hidden=hp["hidden"], layers=hp["layers"], smoothing=ab), grid=sel,
+               epochs=epochs_used, inner_val_auprc=val_aps, hist=hist0, hp=hp, models=models,
+               names=names, mu=mu, sd=sd)
+    return scores, inner, log
 
 
-# ----------------------------------------------------------------------------- outputs
-def plot_training(hist, title, path):
-    import matplotlib; matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    h = pd.DataFrame(hist)
-    fig, ax = plt.subplots(1, 2, figsize=(10, 3.6))
-    ax[0].plot(h.epoch, h.train_loss, color="#257de0", lw=2, label="training (seeds vs sampled unlabeled)")
-    ax[0].plot(h.epoch, h.val_loss, "--", color="#f47230", lw=2, label="inner validation")
-    ax[0].set(title="Class-balanced BCE loss", xlabel="epoch", ylabel="loss")
-    ax[0].legend(frameon=False, fontsize=8)
-    ax[1].plot(h.epoch, h.val_auprc, color="#f47230", lw=2)
-    be = int(h.val_auprc.idxmax())
-    ax[1].axvline(h.epoch[be], color="#9c9c9c", ls="--", lw=1)
-    ax[1].annotate(f"early-stopping epoch {h.epoch[be]}", (h.epoch[be], h.val_auprc[be]),
-                   xytext=(6, -12), textcoords="offset points", fontsize=8, color="#444")
-    ax[1].set(title="Inner-validation AUPRC (held-out seeds vs unlabeled)", xlabel="epoch",
-              ylabel="AUPRC")
-    for x in ax:
-        x.grid(alpha=0.25, lw=0.6); x.spines[["top", "right"]].set_visible(False)
-    fig.suptitle(title, fontsize=10)
-    fig.tight_layout(); fig.savefig(path, dpi=300); plt.close(fig)
+# ----------------------------------------------------------------------------- set-up / io
+def setup(a, bio):
+    if a.threads: torch.set_num_threads(a.threads)
+    dev = torch.device("cuda" if (a.device == "auto" and torch.cuda.is_available())
+                       else ("cpu" if a.device == "auto" else a.device))
+    set_seed(a.seed)
+    ids, idx, A = load_network(f"{a.processed}/high_confidence_ppi.csv")
+    n = len(ids); W = transition(A)
+    Ab = (A > 0).astype(float).tocsr()
+    deg = np.asarray(Ab.sum(axis=0)).ravel()
+    Xs = structural_features(ids, A, f"{a.results}/gcn_structural_features.csv", seed=a.seed)
+    if bio:
+        Xbio, bio_names = load_bio(f"{a.m3}/bio_features.csv", f"{a.m3}/node2vec.npy", ids)
+    else:
+        Xbio, bio_names = np.zeros((n, 0)), []
+    import warnings; warnings.filterwarnings("ignore", message=".*[Ss]parse.*")
+    C = A.tocoo()
+    adj = torch.sparse_coo_tensor(np.vstack([C.row, C.col]), C.data.astype(np.float32),
+                                  (n, n)).coalesce().to_sparse_csr().to(dev)
+    ctx = dict(Ab=Ab, deg=deg, W=W, Xs_t=transform_structural(Xs), Xbio=Xbio,
+               bio_names=bio_names, adj=adj, dev=dev)
+    print(f"network: {n} nodes, {A.nnz // 2} edges | device={dev} | features: {len(STRUCT)} "
+          f"structural + {len(bio_names)} bio", flush=True)
+    return dict(ids=ids, idx=idx, A=A, n=n, deg=deg, ctx=ctx, dev=dev)
+
+
+def split_masks(E, a, i):
+    seeds = pd.read_csv(f"{a.processed}/splits/split_{i}_seed.csv")["#string_protein_id"]
+    tests = pd.read_csv(f"{a.processed}/splits/split_{i}_test.csv")["#string_protein_id"]
+    s, t = masks(E["n"], E["idx"], seeds, tests)
+    assert not (s & t).any() and s.sum() == len(seeds) and t.sum() == len(tests)
+    return s, t
 
 
 def gene_names(P, raw):
@@ -354,159 +396,132 @@ def gene_names(P, raw):
     return name
 
 
-def main(a):
-    t_start = time.time()
-    if a.threads: torch.set_num_threads(a.threads)
-    dev = torch.device("cuda" if (a.device == "auto" and torch.cuda.is_available())
-                       else ("cpu" if a.device == "auto" else a.device))
-    set_seed(a.seed)
-    P, R, O = a.processed, a.results, a.out
-    os.makedirs(f"{O}/figures", exist_ok=True); os.makedirs(f"{O}/per_split", exist_ok=True)
-    variants = a.variants
-    assert a.primary in VARIANTS
+def write_ranking(E, sc, f_mask, path_scores, path_rank):
+    df = pd.DataFrame({"protein_id": E["ids"], "gene": pd.Series(E["ids"]).map(E["names"]).values,
+                       "score": sc, "degree": E["deg"].astype(int), "is_seed": f_mask})
+    df = df.sort_values("score", ascending=False, kind="stable")
+    if path_scores: df.to_csv(path_scores, index=False)
+    rk = df[~df.is_seed].reset_index(drop=True)
+    rk.insert(0, "rank", rk.index + 1)
+    rk[["rank", "protein_id", "gene", "score", "degree"]].to_csv(path_rank, index=False)
+    return rk
 
-    ids, idx, A = load_network(f"{P}/high_confidence_ppi.csv")   # same graph + order as RWR
-    W = transition(A); n = len(ids)
-    Ab = (A > 0).astype(float).tocsr()
-    deg = np.asarray(Ab.sum(axis=0)).ravel()
-    print(f"network: {n} nodes, {A.nnz // 2} edges | device={dev} | variants={variants}")
-    Xs = structural_features(ids, A, f"{R}/gcn_structural_features.csv", seed=a.seed)
-    # PyG graph: weighted adjacency (combined_score/1000) as torch CSR; GCNConv adds self-loops
-    # and applies D^-1/2 (A+I) D^-1/2 itself (normalize=True). Row/col i == ids[i].
-    import warnings; warnings.filterwarnings("ignore", message=".*[Ss]parse.*")
-    C = A.tocoo()
-    adj = torch.sparse_coo_tensor(np.vstack([C.row, C.col]), C.data.astype(np.float32),
-                                  (n, n)).coalesce().to_sparse_csr().to(dev)
-    ctx = dict(Ab=Ab, deg=deg, W=W, Xs_t=transform_structural(Xs), adj=adj, dev=dev)
 
-    rows, sel_rows, split_scores, runtimes = [], [], {}, []
+def to_json(o): return o.item() if hasattr(o, "item") else str(o)
+
+
+# ----------------------------------------------------------------------------- commands
+def run_splits(M, E, a):
+    """10-split evaluation: per-split score files, metrics table, run log."""
+    R, cfg, n = a.results, M["config"], E["n"]
+    os.makedirs(f"{R}/{M['folder']}/per_split", exist_ok=True); os.makedirs(f"{R}/runs", exist_ok=True)
+    rows, logs, store, hist, t0 = [], [], {}, None, time.time()
     for i in range(a.n_splits):
-        t = time.time()
-        seeds = pd.read_csv(f"{P}/splits/split_{i}_seed.csv")["#string_protein_id"]
-        tests = pd.read_csv(f"{P}/splits/split_{i}_test.csv")["#string_protein_id"]
-        s_mask, t_mask = masks(n, idx, seeds, tests)
-        assert not (s_mask & t_mask).any(), "seed/test overlap"
-        assert s_mask.sum() == len(seeds) and t_mask.sum() == len(tests), "gene not in network"
-        cand = ~s_mask
-        S = SeedSet(s_mask, ctx, a, a.seed + i)          # built from seeds only
-        msg = []
-        for v in variants:
-            tv = time.time()
-            sc, log = fit_variant(v, S, ctx, a)
-            assert np.isfinite(sc).all() and len(sc) == n
-            split_scores[f"{v}__split_{i}"] = sc
-            rows.append({"split": i, "method": v, "restart": np.nan, **evaluate(sc, cand, t_mask)})
-            for g in log["grid"]:
-                sel_rows.append({"split": i, "method": v, **g,
-                                 "selected": (g["hidden"], g["layers"]) ==
-                                 (log["selected"]["hidden"], log["selected"]["layers"])})
-            runtimes.append({"split": i, "method": v, "seconds": time.time() - tv,
-                             "epochs_per_bag": log["epochs"],
-                             "inner_val_auprc_per_bag": log["inner_val_auprc"], **log["selected"]})
-            if v == a.primary:
-                pd.DataFrame({"protein_id": ids, "score": sc, "is_seed": s_mask,
-                              "is_test": t_mask}).to_csv(f"{O}/per_split/gcn_split{i}.csv",
-                                                         index=False)
-                if i == 0:
-                    plot_training(log["hist"], f"{v}, split 0, bag 0 (selected: hidden "
-                                  f"{log['selected']['hidden']}, {log['selected']['layers']} layers)",
-                                  f"{O}/figures/gcn_training_curve.png")
-            msg.append(f"{v}={rows[-1]['auroc']:.3f}")
-        rows.append({"split": i, "method": "degree", "restart": np.nan,
-                     **evaluate(deg, cand, t_mask)})
-        rng = np.random.default_rng(i)                        # identical to rwr.py
-        rows.append({"split": i, "method": "random", "restart": np.nan,
-                     **evaluate(rng.random(n), cand, t_mask)})
-        print(f"split {i} AUROC: {' '.join(msg)} ({time.time() - t:.0f}s)", flush=True)
+        ts = time.time()
+        s_mask, t_mask = split_masks(E, a, i)
+        S = SeedSet(s_mask, E["ctx"], a, a.seed + i, M["feats"] == "hybrid")
+        sc, inner, log = fit(M["feats"], S, E["ctx"], a)
+        assert np.isfinite(sc).all() and len(sc) == n
+        for _, B in inner:                   # inner validation is drawn from outer seeds only
+            assert s_mask[B["vpos"]].all() and not t_mask[B["vpos"]].any()
+        rows.append({"split": i, "method": cfg, **evaluate(sc, ~s_mask, t_mask)})
+        pd.DataFrame({"protein_id": E["ids"], "score": sc, "is_seed": s_mask, "is_test": t_mask}) \
+            .to_csv(f"{R}/{M['folder']}/per_split/{M['prefix']}_split{i}.csv", index=False)
+        store[f"scores_{i}"] = sc
+        store[f"inner_{i}"] = np.stack([s_ for s_, _ in inner]).astype(np.float32)
+        logs.append(dict(split=i, seconds=round(time.time() - ts, 1), selected=log["selected"],
+                         inner_val_auprc_per_bag=log["inner_val_auprc"],
+                         epochs_per_bag=log["epochs"], grid=log["grid"]))
+        if i == 0: hist = log["hist"]
+        r = rows[-1]
+        print(f"split {i}: AUROC {r['auroc']:.3f}  AUPRC {r['auprc']:.4f}  Recall@500 "
+              f"{r['recall@500']:.3f}  selected {log['selected']} ({time.time() - ts:.0f}s)",
+              flush=True)
+    res = pd.DataFrame(rows)[COLS]
+    res.to_csv(f"{R}/runs/{safe(cfg)}_experiment.csv", index=False)
+    np.savez_compressed(f"{R}/runs/{safe(cfg)}.npz", protein_id=E["ids"], **store)
+    json.dump(dict(config=cfg, model=M, args=vars(a), splits=logs, hist_split0=hist,
+                   smoothing_grid=SMOOTH_GRID if M["feats"] == "hybrid" else None),
+              open(f"{R}/runs/{safe(cfg)}.json", "w"), indent=1, default=to_json)
+    print(f"\n{cfg}, mean ± SD over {a.n_splits} splits ({(time.time() - t0) / 60:.1f} min):")
+    for c in METRICS:
+        print(f"  {c:<11} {res[c].mean():.4f} ± {res[c].std():.4f}")
 
-    res = pd.DataFrame(rows)[RWR_COLS]                 # exact column order of rwr_restart_experiment.csv
-    ref = f"{R}/rwr_restart_experiment.csv"
-    if os.path.exists(ref):
-        assert list(pd.read_csv(ref, nrows=0).columns) == RWR_COLS
-    res.to_csv(f"{O}/gcn_experiment.csv", index=False)
-    pd.DataFrame(sel_rows).to_csv(f"{O}/gcn_hyperparameter_selection.csv", index=False)
-    np.savez_compressed(f"{O}/gcn_split_scores.npz", protein_id=ids, **split_scores)
 
-    final_log = None
-    if not a.skip_final:
-        # final ranking model: primary variant trained on ALL 298 labelled genes
-        tf = time.time()
-        lab = pd.read_csv(f"{P}/labelled_genes.csv")
-        f_mask = np.zeros(n, bool)
-        f_mask[[idx[x] for x in lab["#string_protein_id"] if x in idx]] = True
-        S = SeedSet(f_mask, ctx, a, a.seed + 999)
-        sc, log = fit_variant(a.primary, S, ctx, a, keep_models=True)
-        torch.save({"variant": a.primary, "state_dicts": log["models"], "hparams": log["hp"],
-                    "selected": log["selected"], "selection_grid": log["grid"],
-                    "epochs_per_bag": log["epochs"], "feature_names": log["names"],
-                    "scaler_mean": log["mu"], "scaler_std": log["sd"],
-                    "rwr_restart_for_feature": RWR_RESTART, "args": vars(a),
-                    "node_ids": list(ids), "n_seeds": int(f_mask.sum())},
-                   f"{O}/gcn_model.pt")
-        name = gene_names(P, a.raw)
-        df = pd.DataFrame({"protein_id": ids, "gcn_score": sc, "degree": deg})
-        df["gene"] = df.protein_id.map(name)
-        df["is_seed"] = f_mask
-        df = df.sort_values("gcn_score", ascending=False, kind="stable")
-        df[["protein_id", "gcn_score", "degree", "gene", "is_seed"]].to_csv(
-            f"{O}/gcn_scores.csv", index=False)
-        rk = df[~df.is_seed].reset_index(drop=True)
-        rk.insert(0, "rank", rk.index + 1)
-        rk[["rank", "protein_id", "gene", "gcn_score", "degree", "is_seed"]].to_csv(
-            f"{O}/gcn_rankings.csv", index=False)
-        final_log = dict(variant=a.primary, selected=log["selected"], epochs=log["epochs"],
-                         grid=log["grid"], seconds=time.time() - tf)
-        print(f"\nfinal run ({a.primary}): {f_mask.sum()} seeds, selected {log['selected']}, "
-              f"epochs per bag {log['epochs']}; top 10 non-seed candidates:")
-        print(rk[["rank", "gene", "gcn_score", "degree"]].head(10).to_string(index=False))
+def run_final(M, E, a):
+    """Final model on all 298 labelled genes: checkpoint, scores and ranking of the non-seeds."""
+    R = a.results; n, ids, idx = E["n"], E["ids"], E["idx"]
+    os.makedirs(f"{R}/{M['folder']}", exist_ok=True)
+    E["names"] = gene_names(a.processed, a.raw)
+    lab = pd.read_csv(f"{a.processed}/labelled_genes.csv")
+    f_mask = np.zeros(n, bool); f_mask[[idx[x] for x in lab["#string_protein_id"]]] = True
+    S = SeedSet(f_mask, E["ctx"], a, a.seed + 999, M["feats"] == "hybrid")
+    t = time.time()
+    sc, _, log = fit(M["feats"], S, E["ctx"], a, keep_models=True)
+    import torch_geometric, sklearn, scipy
+    ck = {"config": M["config"], "model": M, "state_dicts": log["models"], "hparams": log["hp"],
+          "selected": log["selected"], "selection_grid": log["grid"],
+          "epochs_per_bag": log["epochs"], "inner_val_auprc_per_bag": log["inner_val_auprc"],
+          "feature_names": log["names"], "scaler_mean": log["mu"], "scaler_std": log["sd"],
+          "seed_ids": [ids[j] for j in np.where(f_mask)[0]], "node_ids": list(ids),
+          "args": vars(a), "seconds": round(time.time() - t),
+          "versions": dict(python=platform.python_version(), torch=torch.__version__,
+                           torch_geometric=torch_geometric.__version__,
+                           sklearn=sklearn.__version__, scipy=scipy.__version__)}
+    torch.save(ck, f"{R}/{M['folder']}/{M['prefix']}_model.pt")
+    rk = write_ranking(E, sc, f_mask, f"{R}/{M['folder']}/{M['prefix']}_scores.csv",
+                       f"{R}/{M['ranking']}")
+    print(f"\nfinal {M['config']} on {f_mask.sum()} genes: selected {log['selected']}, "
+          f"epochs per bag {log['epochs']}; top 10 candidates:")
+    print(rk.head(10)[["rank", "gene", "score", "degree"]].to_string(index=False))
 
-    import torch_geometric, sklearn, scipy, networkx
-    cfg = dict(args=vars(a), device=str(dev), primary=a.primary,
-               variants={v: dict(model=VARIANTS[v][0], features=VARIANTS[v][1]) for v in variants},
-               features=dict(structural=STRUCT, seed_aware=SEEDF, rwr_restart=RWR_RESTART,
-                             seed_feature_leave_one_out=True),
-               architecture="L x GCNConv(edge-weighted, sym-normalised, self-loops) -> ReLU -> "
-                            "dropout; Linear -> 1 logit (MLP: GCNConv replaced by Linear)",
-               random_seeds=dict(global_seed=a.seed, split_i_base=f"{a.seed}+i",
-                                 bag_b=f"base+1000*b (inner split, negatives, init); refit +1",
-                                 final_base=a.seed + 999, random_baseline="default_rng(i) as rwr.py"),
-               runtime_seconds=dict(total=time.time() - t_start), per_split_runtime=runtimes,
-               final=final_log,
-               versions=dict(python=platform.python_version(), torch=torch.__version__,
-                             torch_geometric=torch_geometric.__version__,
-                             sklearn=sklearn.__version__, scipy=scipy.__version__,
-                             networkx=networkx.__version__, platform=platform.platform()))
-    with open(f"{O}/gcn_run_config.json", "w") as f:
-        json.dump(cfg, f, indent=1, default=lambda o: o.item() if hasattr(o, "item") else str(o))
 
-    cols = ["auroc", "auprc", "precision@100", "recall@100", "recall@500", "median_rank"]
-    g = res.groupby("method", sort=False)[cols]
-    summ = g.mean().round(4).astype(str) + " ± " + g.std().round(4).astype(str)
-    print(f"\nmean ± std over {a.n_splits} splits  (total {time.time() - t_start:.0f}s)")
-    print(summ.to_string())
+def cmd_train(a):
+    M = MODELS[a.command]
+    E = setup(a, M["bio"])
+    if not a.skip_splits: run_splits(M, E, a)
+    if not a.skip_final: run_final(M, E, a)
+
+
+def cmd_predict(a):
+    ck = torch.load(a.model, weights_only=False)
+    M = MODELS[BY_CONFIG[ck["config"]]]
+    E = setup(a, M["bio"]); E["names"] = gene_names(a.processed, a.raw)
+    seed_mask = np.isin(E["ids"], ck["seed_ids"])
+    sf = seed_features(E["ctx"]["Ab"], E["deg"], E["ctx"]["W"], seed_mask) \
+        if M["feats"] == "hybrid" else None
+    X = feature_matrix(E["ctx"], sf, M["feats"], ck["selected"]["smoothing"])
+    x = torch.from_numpy(((X - ck["scaler_mean"]) / ck["scaler_std"]).astype(np.float32))
+    adj = E["ctx"]["adj"].cpu(); sc = np.zeros(E["n"])
+    for sd in ck["state_dicts"]:
+        m = build(ck["hparams"], x.shape[1]); m.load_state_dict(sd)
+        sc += predict(m, x, adj) / len(ck["state_dicts"])
+    write_ranking(E, sc, seed_mask, a.out, a.out.replace(".csv", "_rankings.csv"))
+    print(f"scores written to {a.out}")
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("command", choices=["standard", "hybrid", "predict"])
+    p.add_argument("--skip_splits", action="store_true", help="skip the 10-split evaluation")
+    p.add_argument("--skip_final", action="store_true", help="skip the final model")
+    p.add_argument("--model", help="predict: checkpoint (.pt)")
+    p.add_argument("--out", default="scores.csv", help="predict: output scores file")
     p.add_argument("--processed", default="data/processed")
     p.add_argument("--results", default="results",
-                   help="read: rwr_restart_experiment.csv, gcn_structural_features.csv (cache)")
-    p.add_argument("--out", default="results/archive/v1_gcn", help="write: v1 outputs (historical archive)")
+                   help="output folder; also holds the gcn_structural_features.csv cache")
+    p.add_argument("--m3", default="data/processed_m3", help="bio features (standard model)")
     p.add_argument("--raw", default="data/raw")
     p.add_argument("--n_splits", type=int, default=10)
-    p.add_argument("--variants", nargs="+", choices=list(VARIANTS), default=list(VARIANTS))
-    p.add_argument("--primary", default="RWR-GCN_hybrid",
-                   help="variant used for the final ranking and per_split files (fixed a priori)")
     p.add_argument("--grid_hidden", type=int, nargs="+", default=[32, 64])
     p.add_argument("--grid_layers", type=int, nargs="+", default=[2, 3])
     p.add_argument("--dropout", type=float, default=0.5)
     p.add_argument("--lr", type=float, default=0.01)
     p.add_argument("--weight_decay", type=float, default=5e-4)
     p.add_argument("--epochs", type=int, default=200)
-    p.add_argument("--min_epochs", type=int, default=20, help="never stop before this epoch")
+    p.add_argument("--min_epochs", type=int, default=20)
     p.add_argument("--patience", type=int, default=30)
-    p.add_argument("--warmup", type=int, default=10,
-                   help="earliest epoch eligible as early-stopping checkpoint")
+    p.add_argument("--warmup", type=int, default=10)
     p.add_argument("--neg_ratio", type=int, default=5)
     p.add_argument("--bagging", type=int, default=5)
     p.add_argument("--val_frac", type=float, default=0.2)
@@ -514,5 +529,5 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="auto", help="auto | cpu | cuda")
     p.add_argument("--threads", type=int, default=0)
-    p.add_argument("--skip_final", action="store_true")
-    main(p.parse_args())
+    a = p.parse_args()
+    cmd_predict(a) if a.command == "predict" else cmd_train(a)
