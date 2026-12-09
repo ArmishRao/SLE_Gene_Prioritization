@@ -158,6 +158,7 @@ python src/kegg_check.py --ranking results/gcn_rankings.csv --name gcn
 python src/validation.py --ranking results/gcn_rankings.csv --name gcn
 python src/plot_curves.py          # ROC and Recall@K for RWR, standard GCN and hybrid
 python src/plot_comparison.py      # results/comparison/figures/metrics_mean_sd.png, recall_at_k.png
+python src/plot_kegg.py            # results/comparison/figures/kegg_topk.png (needs the 3 kegg_*.csv)
 ```
 
 ## Shared data and protocol
